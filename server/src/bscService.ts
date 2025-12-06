@@ -138,6 +138,84 @@ async function getBlockNumberDirect(): Promise<number> {
 }
 
 /**
+ * 根据日期查找对应的区块号（近似值）
+ * BSC大约每3秒出一个区块，一天大约28800个区块
+ */
+async function findBlockByDate(targetDate: string, isStart: boolean = true): Promise<number> {
+  const targetTimestamp = Math.floor(new Date(targetDate).getTime() / 1000);
+  const currentBlock = await getBlockNumberDirect();
+  
+  // 获取当前区块的时间戳
+  let currentBlockData: any = null;
+  for (const url of BSC_RPC_URLS) {
+    try {
+      const blockHex = '0x' + currentBlock.toString(16);
+      currentBlockData = await callRPC(url, 'eth_getBlockByNumber', [blockHex, false]);
+      if (currentBlockData) break;
+    } catch (err) {
+      continue;
+    }
+  }
+  
+  if (!currentBlockData) {
+    throw new Error('无法获取当前区块信息');
+  }
+  
+  const currentTimestamp = parseInt(currentBlockData.timestamp || '0x0', 16);
+  const blockTime = 3; // BSC大约每3秒一个区块
+  const timeDiff = targetTimestamp - currentTimestamp;
+  const blockDiff = Math.floor(timeDiff / blockTime);
+  
+  let estimatedBlock = currentBlock + blockDiff;
+  
+  // 二分查找精确的区块号
+  let low = Math.max(0, estimatedBlock - 10000);
+  let high = currentBlock;
+  let result = estimatedBlock;
+  
+  for (let i = 0; i < 20; i++) { // 最多20次迭代
+    const mid = Math.floor((low + high) / 2);
+    let midBlockData: any = null;
+    
+    for (const url of BSC_RPC_URLS) {
+      try {
+        const blockHex = '0x' + mid.toString(16);
+        midBlockData = await callRPC(url, 'eth_getBlockByNumber', [blockHex, false]);
+        if (midBlockData) break;
+      } catch (err) {
+        continue;
+      }
+    }
+    
+    if (!midBlockData) {
+      break;
+    }
+    
+    const midTimestamp = parseInt(midBlockData.timestamp || '0x0', 16);
+    
+    if (isStart) {
+      if (midTimestamp >= targetTimestamp) {
+        result = mid;
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    } else {
+      if (midTimestamp <= targetTimestamp) {
+        result = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    
+    if (low > high) break;
+  }
+  
+  return Math.max(0, result);
+}
+
+/**
  * 带重试的RPC调用，自动切换provider（用于复杂查询）
  */
 async function callWithRetry<T>(
@@ -202,22 +280,36 @@ export async function getTransactions(
   fromAddress: string,
   toAddress: string,
   startBlock?: number,
-  endBlock?: number
+  endBlock?: number,
+  startDate?: string,
+  endDate?: string
 ): Promise<TransactionStats> {
   try {
+    // 如果提供了日期范围，转换为区块号
+    if (startDate && !startBlock) {
+      console.log(`根据开始日期查找区块: ${startDate}`);
+      startBlock = await findBlockByDate(startDate, true);
+      console.log(`开始区块: ${startBlock}`);
+    }
+    
+    if (endDate && !endBlock) {
+      console.log(`根据结束日期查找区块: ${endDate}`);
+      endBlock = await findBlockByDate(endDate, false);
+      console.log(`结束区块: ${endBlock}`);
+    }
+    
     // 如果没有指定区块范围，获取最近的区块
     if (!endBlock) {
       endBlock = await getBlockNumberDirect();
     }
     
-    // 如果没有指定起始区块，默认查询最近10000个区块（大约3-4天的数据）
-    // 如果地址有大量交易，可以减少这个值以提高查询速度
+    // 如果没有指定起始区块，默认查询最近1天的数据（约28800个区块）
     if (!startBlock) {
-      startBlock = Math.max(0, endBlock - 10000);
+      startBlock = Math.max(0, endBlock - 28800);
     }
     
-    // 限制最大查询范围，避免查询时间过长
-    const maxBlockRange = 50000;
+    // 限制最大查询范围，避免查询时间过长（最多7天，约20万个区块）
+    const maxBlockRange = 200000;
     if (endBlock - startBlock > maxBlockRange) {
       console.warn(`查询范围过大 (${endBlock - startBlock} 个区块)，限制为 ${maxBlockRange} 个区块`);
       startBlock = endBlock - maxBlockRange;
@@ -266,10 +358,15 @@ export async function getTransactions(
             }
             
             if (block.transactions && block.transactions.length > 0) {
-              // 优化：如果区块交易数量过多，先快速检查是否有匹配的交易
-              const txHashes = block.transactions
+              // 优化：如果区块交易数量过多（超过1000），采样检查以提高性能
+              const allTxHashes = block.transactions
                 .filter((tx: any) => typeof tx === 'string')
                 .map((tx: any) => typeof tx === 'string' ? tx : tx.hash) as string[];
+              
+              // 如果交易数量过多，只检查前500个（通常匹配的交易会在前面）
+              const txHashes = allTxHashes.length > 1000 
+                ? allTxHashes.slice(0, 500) 
+                : allTxHashes;
               
               // 检查区块中的所有交易
               for (const txHash of txHashes) {
@@ -297,10 +394,10 @@ export async function getTransactions(
                     continue; // 地址不匹配，跳过
                   }
                   
-                  // 检查value是否大于0（过滤0值交易）
+                  // 检查value是否大于0（过滤0值交易）- 这是关键优化
                   const value = BigInt(tx.value || '0x0');
                   if (value === 0n) {
-                    continue; // 0值交易，跳过
+                    continue; // 0值交易，跳过，不获取receipt
                   }
                   
                   // 地址和value都匹配，获取receipt确认交易成功

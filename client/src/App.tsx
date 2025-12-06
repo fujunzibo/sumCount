@@ -37,6 +37,12 @@ function App() {
   const [statsBToC, setStatsBToC] = useState<TransactionStats | null>(null);
   const [loadingBToC, setLoadingBToC] = useState(false);
   
+  // 日期范围选择
+  const [startDateAToB, setStartDateAToB] = useState('');
+  const [endDateAToB, setEndDateAToB] = useState('');
+  const [startDateBToC, setStartDateBToC] = useState('');
+  const [endDateBToC, setEndDateBToC] = useState('');
+  
   const [error, setError] = useState<string | null>(null);
 
   const fetchBalance = async () => {
@@ -56,10 +62,20 @@ function App() {
     setLoadingAToB(true);
     setError(null);
     try {
-      const response = await axios.post(`${API_BASE}/transactions/a-to-b`, {
+      const requestBody: any = {
         fromAddress: walletA,
         toAddress: walletB,
-      });
+      };
+      
+      // 如果指定了日期范围，添加到请求中
+      if (startDateAToB) {
+        requestBody.startDate = startDateAToB;
+      }
+      if (endDateAToB) {
+        requestBody.endDate = endDateAToB;
+      }
+      
+      const response = await axios.post(`${API_BASE}/transactions/a-to-b`, requestBody);
       setStatsAToB(response.data);
     } catch (err: any) {
       setError(`获取A到B交易失败: ${err.response?.data?.error || err.message}`);
@@ -72,10 +88,20 @@ function App() {
     setLoadingBToC(true);
     setError(null);
     try {
-      const response = await axios.post(`${API_BASE}/transactions/b-to-c`, {
+      const requestBody: any = {
         fromAddress: walletB,
         toAddress: walletC,
-      });
+      };
+      
+      // 如果指定了日期范围，添加到请求中
+      if (startDateBToC) {
+        requestBody.startDate = startDateBToC;
+      }
+      if (endDateBToC) {
+        requestBody.endDate = endDateBToC;
+      }
+      
+      const response = await axios.post(`${API_BASE}/transactions/b-to-c`, requestBody);
       setStatsBToC(response.data);
     } catch (err: any) {
       setError(`获取B到C交易失败: ${err.response?.data?.error || err.message}`);
@@ -136,24 +162,59 @@ function App() {
         </div>
       </div>
 
-      <div className="button-group">
-        <button onClick={fetchBalance} disabled={loadingBalance}>
-          {loadingBalance ? '查询中...' : '查询B钱包余额'}
-        </button>
-        <button onClick={fetchAToB} disabled={loadingAToB}>
-          {loadingAToB ? '查询中...' : '查询A→B交易'}
-        </button>
-        <button onClick={fetchBToC} disabled={loadingBToC}>
-          {loadingBToC ? '查询中...' : '查询B→C交易'}
-        </button>
+      <div className="query-section">
+        <h2>A → B 交易查询</h2>
+        <div className="date-range-group">
+          <div className="input-group">
+            <label>开始日期:</label>
+            <input
+              type="date"
+              value={startDateAToB}
+              onChange={(e) => setStartDateAToB(e.target.value)}
+              placeholder="选择开始日期（可选）"
+            />
+          </div>
+          <div className="input-group">
+            <label>结束日期:</label>
+            <input
+              type="date"
+              value={endDateAToB}
+              onChange={(e) => setEndDateAToB(e.target.value)}
+              placeholder="选择结束日期（可选）"
+            />
+          </div>
+          <button onClick={fetchAToB} disabled={loadingAToB}>
+            {loadingAToB ? '查询中...' : '查询A→B交易'}
+          </button>
+        </div>
       </div>
 
-      {balanceB !== null && (
-        <div className="balance-section">
-          <h2>钱包B余额</h2>
-          <div className="balance-value">{parseFloat(balanceB).toFixed(6)} BNB</div>
+      <div className="query-section">
+        <h2>B → C 交易查询</h2>
+        <div className="date-range-group">
+          <div className="input-group">
+            <label>开始日期:</label>
+            <input
+              type="date"
+              value={startDateBToC}
+              onChange={(e) => setStartDateBToC(e.target.value)}
+              placeholder="选择开始日期（可选）"
+            />
+          </div>
+          <div className="input-group">
+            <label>结束日期:</label>
+            <input
+              type="date"
+              value={endDateBToC}
+              onChange={(e) => setEndDateBToC(e.target.value)}
+              placeholder="选择结束日期（可选）"
+            />
+          </div>
+          <button onClick={fetchBToC} disabled={loadingBToC}>
+            {loadingBToC ? '查询中...' : '查询B→C交易'}
+          </button>
         </div>
-      )}
+      </div>
 
       {statsAToB && (
         <div className="stats-section">
@@ -306,6 +367,20 @@ function App() {
           )}
         </div>
       )}
+
+      <div className="button-group" style={{ marginTop: '30px', display: 'flex', alignItems: 'center', gap: '20px' }}>
+        <button onClick={fetchBalance} disabled={loadingBalance}>
+          {loadingBalance ? '查询中...' : '查询B钱包余额'}
+        </button>
+        {balanceB !== null && (
+          <div className="balance-display">
+            <span style={{ fontWeight: 600, color: '#555', marginRight: '10px' }}>钱包B余额:</span>
+            <span className="balance-value" style={{ fontSize: '1.2em', fontWeight: 'bold', color: '#667eea' }}>
+              {parseFloat(balanceB).toFixed(6)} BNB
+            </span>
+          </div>
+        )}
+      </div>
 
       {(loadingAToB || loadingBToC || loadingBalance) && (
         <div className="loading">数据加载中...</div>

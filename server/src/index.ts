@@ -16,18 +16,20 @@ interface TransactionQuery {
   toAddress: string;
   startBlock?: number;
   endBlock?: number;
+  startDate?: string; // YYYY-MM-DD格式
+  endDate?: string; // YYYY-MM-DD格式
 }
 
 // 获取A到B的交易记录
 app.post('/api/transactions/a-to-b', async (req, res) => {
   try {
-    const { fromAddress, toAddress, startBlock, endBlock } = req.body as TransactionQuery;
+    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate } = req.body as TransactionQuery;
     
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock);
+    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate);
     res.json(transactions);
   } catch (error: any) {
     console.error('Error fetching A to B transactions:', error);
@@ -38,13 +40,13 @@ app.post('/api/transactions/a-to-b', async (req, res) => {
 // 获取B到C的交易记录
 app.post('/api/transactions/b-to-c', async (req, res) => {
   try {
-    const { fromAddress, toAddress, startBlock, endBlock } = req.body as TransactionQuery;
+    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate } = req.body as TransactionQuery;
     
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock);
+    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate);
     res.json(transactions);
   } catch (error: any) {
     console.error('Error fetching B to C transactions:', error);
