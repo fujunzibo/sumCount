@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
@@ -84,10 +84,6 @@ function App() {
     }
   };
 
-  const fetchAll = async () => {
-    await Promise.all([fetchBalance(), fetchAToB(), fetchBToC()]);
-  };
-
   // 准备图表数据
   const prepareChartData = (stats: TransactionStats | null) => {
     if (!stats) return [];
@@ -141,9 +137,6 @@ function App() {
       </div>
 
       <div className="button-group">
-        <button onClick={fetchAll} disabled={loadingBalance || loadingAToB || loadingBToC}>
-          查询所有数据
-        </button>
         <button onClick={fetchBalance} disabled={loadingBalance}>
           {loadingBalance ? '查询中...' : '查询B钱包余额'}
         </button>
