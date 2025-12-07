@@ -32,7 +32,16 @@ function App() {
   const [walletB, setWalletB] = useState('0x9E6A75b546B65E7B9D34E2c9aB8Fe224B9aA52AA');
   const [walletC, setWalletC] = useState('0x09774dED63D8CC41a835a802E21eDFeb80814d6B');
   
-  const [balanceB, setBalanceB] = useState<string | null>(null);
+  interface TokenBalance {
+    contractAddress: string;
+    tokenSymbol: string;
+    tokenName: string;
+    tokenDecimal: string;
+    balance: string;
+    balanceFormatted: string;
+  }
+  
+  const [balanceB, setBalanceB] = useState<TokenBalance[] | null>(null);
   const [loadingBalance, setLoadingBalance] = useState(false);
   
   const [statsAToB, setStatsAToB] = useState<TransactionStats | null>(null);
@@ -53,8 +62,10 @@ function App() {
     setLoadingBalance(true);
     setError(null);
     try {
-      const response = await axios.post(`${API_BASE}/balance`, { address: walletB });
-      setBalanceB(response.data.balance);
+      const response = await axios.post(`${API_BASE}/balance`, { 
+        address: walletB
+      });
+      setBalanceB(response.data.tokens || []);
     } catch (err: any) {
       setError(`获取余额失败: ${err.response?.data?.error || err.message}`);
     } finally {
@@ -236,6 +247,10 @@ function App() {
               <h3>总金额 (BNB)</h3>
               <div className="value">{parseFloat(statsAToB.totalAmountBNB).toFixed(6)}</div>
             </div>
+            <div className="stat-card">
+              <h3>总交易费用 (BNB)</h3>
+              <div className="value">{parseFloat(statsAToB.totalFeeBNB).toFixed(8)}</div>
+            </div>
           </div>
 
           {chartDataAToB.length > 0 && (
@@ -380,16 +395,47 @@ function App() {
         </div>
       )}
 
-      <div className="button-group" style={{ marginTop: '30px', display: 'flex', alignItems: 'center', gap: '20px' }}>
-        <button onClick={fetchBalance} disabled={loadingBalance}>
-          {loadingBalance ? '查询中...' : '查询B钱包余额'}
-        </button>
-        {balanceB !== null && (
-          <div className="balance-display">
-            <span style={{ fontWeight: 600, color: '#555', marginRight: '10px' }}>钱包B余额:</span>
-            <span className="balance-value" style={{ fontSize: '1.2em', fontWeight: 'bold', color: '#667eea' }}>
-              {parseFloat(balanceB).toFixed(6)} BNB
-            </span>
+      <div className="button-group" style={{ marginTop: '30px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '20px' }}>
+          <button onClick={fetchBalance} disabled={loadingBalance}>
+            {loadingBalance ? '查询中...' : '查询B钱包所有资产余额'}
+          </button>
+          {balanceB !== null && balanceB.length > 0 && (
+            <div className="balance-display">
+              <span style={{ fontWeight: 600, color: '#555', marginRight: '10px' }}>找到 {balanceB.length} 种代币:</span>
+            </div>
+          )}
+        </div>
+        {balanceB !== null && balanceB.length > 0 && (
+          <div className="table-container" style={{ marginTop: '10px' }}>
+            <h3>BEP-20 代币余额</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>代币符号</th>
+                  <th>代币名称</th>
+                  <th>余额</th>
+                  <th>合约地址</th>
+                </tr>
+              </thead>
+              <tbody>
+                {balanceB.map((token, index) => (
+                  <tr key={token.contractAddress || index}>
+                    <td style={{ fontWeight: 'bold' }}>{token.tokenSymbol}</td>
+                    <td>{token.tokenName}</td>
+                    <td style={{ fontFamily: 'monospace' }}>{parseFloat(token.balanceFormatted).toFixed(6)}</td>
+                    <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
+                      {token.contractAddress}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {balanceB !== null && balanceB.length === 0 && (
+          <div style={{ marginTop: '10px', color: '#666' }}>
+            该地址没有BEP-20代币余额
           </div>
         )}
       </div>

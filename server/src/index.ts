@@ -54,7 +54,7 @@ app.post('/api/transactions/b-to-c', async (req, res) => {
   }
 });
 
-// 获取钱包余额
+// 获取钱包所有BEP-20代币余额
 app.post('/api/balance', async (req, res) => {
   try {
     const { address } = req.body;
@@ -63,12 +63,12 @@ app.post('/api/balance', async (req, res) => {
       return res.status(400).json({ error: 'address is required' });
     }
 
-    console.log(`查询余额: ${address}`);
-    const balance = await getBalance(address);
-    console.log(`余额查询成功: ${balance} BNB`);
-    res.json({ address, balance });
+    console.log(`查询所有BEP-20代币余额: ${address}`);
+    const tokenBalances = await getBalance(address);
+    console.log(`余额查询成功: 找到 ${tokenBalances.length} 种代币`);
+    res.json({ address, tokens: tokenBalances });
   } catch (error: any) {
-    console.error('Error fetching balance:', error);
+    console.error('Error fetching token balances:', error);
     console.error('Error stack:', error.stack);
     res.status(500).json({ 
       error: error.message || 'Internal server error',

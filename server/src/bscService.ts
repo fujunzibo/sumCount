@@ -72,7 +72,13 @@ async function callBSCScanAPI(params: Record<string, string>): Promise<any> {
             errorMsg.toLowerCase().includes('no transaction found')) {
           // "No transactions found" 是正常情况，返回空数组
           console.log('BSCScan API V2: 未找到交易（正常情况）');
-          return [];
+          return params.action === 'balance' || params.action === 'tokenbalance' ? '0' : [];
+        }
+        
+        // 对于 tokenbalance，如果余额为0，可能返回 "0" 字符串，这是正常情况
+        if (params.action === 'tokenbalance' && data.result === '0') {
+          console.log('BSCScan API V2: 代币余额为0（正常情况）');
+          return '0';
         }
         
         // 其他错误情况，抛出异常
@@ -190,39 +196,187 @@ async function callRPC(url: string, method: string, params: any[]): Promise<any>
 }
 
 /**
- * 使用BSCScan API获取余额（优先使用，速度快）
+ * BEP-20 代币余额信息
  */
-async function getBalanceByAPI(address: string): Promise<string> {
+export interface TokenBalance {
+  contractAddress: string;
+  tokenSymbol: string;
+  tokenName: string;
+  tokenDecimal: string;
+  balance: string;
+  balanceFormatted: string;
+}
+
+// USDT 合约地址（BSC 主网）
+const USDT_CONTRACT_ADDRESS = '0x55d398326f99059fF775485246999027B3197955';
+
+/**
+ * 使用BSCScan API获取单个BEP-20代币余额
+ */
+async function getTokenBalanceByAPI(
+  address: string, 
+  contractAddress: string,
+  tokenInfo?: { symbol: string; name: string; decimals: string }
+): Promise<TokenBalance | null> {
   try {
-    console.log(`使用BSCScan API查询余额: ${address}`);
-    const result = await callBSCScanAPI({
+    // 使用 tokenbalance 接口查询特定代币余额
+    // 注意：参数名必须是小写的 contractaddress
+    const balanceResult = await callBSCScanAPI({
       module: 'account',
-      action: 'balance',
-      address: address,
+      action: 'tokenbalance',
+      contractaddress: contractAddress.toLowerCase(), // 确保地址是小写
+      address: address.toLowerCase(), // 确保地址是小写
       tag: 'latest',
     });
     
     // 检查返回结果
-    if (result === null || result === undefined) {
-      throw new Error('API返回空结果');
+    if (balanceResult === null || balanceResult === undefined) {
+      return null; // 余额为0或查询失败
     }
     
-    // BSCScan返回的是Wei（字符串），需要转换为BNB
+    // BSCScan返回的是代币最小单位（字符串），需要根据小数位转换
     let balance: bigint;
     try {
-      // 确保 result 是字符串格式
-      const balanceStr = String(result);
+      const balanceStr = String(balanceResult);
       balance = BigInt(balanceStr);
     } catch (err: any) {
-      console.error(`无法解析余额结果: ${result}, 类型: ${typeof result}`);
-      throw new Error(`无效的余额格式: ${result}`);
+      console.warn(`无法解析余额结果: ${balanceResult}, 类型: ${typeof balanceResult}`);
+      return null;
     }
     
-    const balanceBNB = ethers.formatEther(balance);
-    console.log(`BSCScan API查询成功: ${balanceBNB} BNB`);
-    return balanceBNB;
+    // 如果余额为0，返回null
+    if (balance === 0n) {
+      return null;
+    }
+    
+    // 使用传入的代币信息，如果没有则使用默认值
+    // 注意：tokeninfo API 是 Pro 端点，免费 API 无法使用，所以从交易记录中提取信息
+    const tokenSymbol = tokenInfo?.symbol || 'UNKNOWN';
+    const tokenName = tokenInfo?.name || 'Unknown Token';
+    const tokenDecimal = tokenInfo?.decimals || '18';
+    
+    const decimals = parseInt(tokenDecimal || '18');
+    const balanceFormatted = ethers.formatUnits(balance, decimals);
+    
+    return {
+      contractAddress: contractAddress.toLowerCase(),
+      tokenSymbol: tokenSymbol,
+      tokenName: tokenName,
+      tokenDecimal: tokenDecimal,
+      balance: balance.toString(),
+      balanceFormatted: balanceFormatted,
+    };
   } catch (error: any) {
-    console.error(`BSCScan API查询余额失败: ${error.message}`);
+    console.warn(`查询代币余额失败: ${contractAddress}, ${error.message}`);
+    return null;
+  }
+}
+
+/**
+ * 使用BSCScan API获取所有BEP-20代币余额
+ */
+async function getAllTokenBalancesByAPI(address: string): Promise<TokenBalance[]> {
+  try {
+    console.log(`使用BSCScan API查询所有BEP-20代币余额: ${address}`);
+    
+    // 第一步：使用 tokentx 接口获取所有代币交易记录，提取唯一的代币合约地址和代币信息
+    const pageSize = 10000;
+    let allTransactions: any[] = [];
+    let page = 1;
+    let hasMore = true;
+    const uniqueTokenAddresses = new Set<string>();
+    // 存储代币信息（从交易记录中提取）
+    const tokenInfoMap = new Map<string, { symbol: string; name: string; decimals: string }>();
+    
+    // 分页获取所有代币交易
+    while (hasMore) {
+      const params: Record<string, string> = {
+        module: 'account',
+        action: 'tokentx',
+        address: address.toLowerCase(),
+        sort: 'desc',
+        page: page.toString(),
+        offset: pageSize.toString(),
+      };
+      
+      console.log(`查询第 ${page} 页代币交易（每页 ${pageSize} 条）...`);
+      const apiResult = await callBSCScanAPI(params);
+      
+      if (!apiResult || !Array.isArray(apiResult) || apiResult.length === 0) {
+        hasMore = false;
+        break;
+      }
+      
+      allTransactions = allTransactions.concat(apiResult);
+      
+      // 提取所有唯一的代币合约地址和代币信息
+      for (const tx of apiResult) {
+        if (tx.contractAddress) {
+          const contractAddr = tx.contractAddress.toLowerCase();
+          uniqueTokenAddresses.add(contractAddr);
+          
+          // 从交易记录中提取代币信息（如果还没有存储）
+          if (!tokenInfoMap.has(contractAddr)) {
+            tokenInfoMap.set(contractAddr, {
+              symbol: tx.tokenSymbol || 'UNKNOWN',
+              name: tx.tokenName || 'Unknown Token',
+              decimals: tx.tokenDecimal || '18',
+            });
+          }
+        }
+      }
+      
+      console.log(`第 ${page} 页返回 ${apiResult.length} 条记录，累计找到 ${uniqueTokenAddresses.size} 种代币`);
+      
+      // 如果返回的记录数少于pageSize，说明已经是最后一页
+      if (apiResult.length < pageSize) {
+        hasMore = false;
+      } else {
+        page++;
+        // 添加短暂延迟，避免API限流
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+    
+    console.log(`共找到 ${uniqueTokenAddresses.size} 种不同的代币，开始查询余额...`);
+    
+    // 第二步：对每个代币合约地址查询余额
+    const tokenBalances: TokenBalance[] = [];
+    const tokenAddressesArray = Array.from(uniqueTokenAddresses);
+    
+    // 并发查询，但限制并发数量以避免API限流
+    const concurrency = 5; // 每次最多5个并发请求
+    for (let i = 0; i < tokenAddressesArray.length; i += concurrency) {
+      const batch = tokenAddressesArray.slice(i, i + concurrency);
+      const promises = batch.map(contractAddress => {
+        const tokenInfo = tokenInfoMap.get(contractAddress);
+        return getTokenBalanceByAPI(address, contractAddress, tokenInfo);
+      });
+      const results = await Promise.all(promises);
+      
+      for (const result of results) {
+        if (result !== null) {
+          tokenBalances.push(result);
+        }
+      }
+      
+      // 批次之间添加延迟
+      if (i + concurrency < tokenAddressesArray.length) {
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+    }
+    
+    // 按余额从大到小排序
+    tokenBalances.sort((a, b) => {
+      const balanceA = parseFloat(a.balanceFormatted);
+      const balanceB = parseFloat(b.balanceFormatted);
+      return balanceB - balanceA;
+    });
+    
+    console.log(`查询完成: 共找到 ${tokenBalances.length} 种有余额的代币`);
+    return tokenBalances;
+  } catch (error: any) {
+    console.error(`BSCScan API查询所有BEP-20代币余额失败: ${error.message}`);
     if (error.stack) {
       console.error(`错误堆栈: ${error.stack.substring(0, 500)}`);
     }
@@ -456,7 +610,7 @@ export interface TransactionStats {
 }
 
 /**
- * 使用BSCScan API获取交易记录（快速）
+ * 使用BSCScan API获取交易记录（快速，支持分页）
  */
 async function getTransactionsByAPI(
   fromAddress: string,
@@ -467,22 +621,53 @@ async function getTransactionsByAPI(
   try {
     console.log(`使用BSCScan API查询交易: ${fromAddress} -> ${toAddress}`);
     
-    // 获取from地址的所有交易
-    const params: Record<string, string> = {
-      module: 'account',
-      action: 'txlist',
-      address: fromAddress,
-      sort: 'asc',
-    };
+    // BSCScan API 分页参数：每页最多10000条记录
+    const pageSize = 10000;
+    let allTransactions: any[] = [];
+    let page = 1;
+    let hasMore = true;
     
-    if (startBlock !== undefined) {
-      params.startblock = startBlock.toString();
-    }
-    if (endBlock !== undefined) {
-      params.endblock = endBlock.toString();
+    // 分页获取所有交易
+    while (hasMore) {
+      const params: Record<string, string> = {
+        module: 'account',
+        action: 'txlist',
+        address: fromAddress,
+        sort: 'asc',
+        page: page.toString(),
+        offset: pageSize.toString(),
+      };
+      
+      if (startBlock !== undefined) {
+        params.startblock = startBlock.toString();
+      }
+      if (endBlock !== undefined) {
+        params.endblock = endBlock.toString();
+      }
+      
+      console.log(`查询第 ${page} 页交易（每页 ${pageSize} 条）...`);
+      const apiResult = await callBSCScanAPI(params);
+      
+      if (!apiResult || !Array.isArray(apiResult) || apiResult.length === 0) {
+        // 没有更多数据了
+        hasMore = false;
+        break;
+      }
+      
+      allTransactions = allTransactions.concat(apiResult);
+      console.log(`第 ${page} 页返回 ${apiResult.length} 条记录，累计 ${allTransactions.length} 条`);
+      
+      // 如果返回的记录数少于pageSize，说明已经是最后一页
+      if (apiResult.length < pageSize) {
+        hasMore = false;
+      } else {
+        page++;
+        // 添加短暂延迟，避免API限流
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
     }
     
-    const apiResult = await callBSCScanAPI(params);
+    const apiResult = allTransactions;
     
     // 处理API返回结果
     if (!apiResult) {
@@ -521,7 +706,7 @@ async function getTransactionsByAPI(
     let skippedAddressMismatch = 0;
     let skippedFailedTx = 0;
     
-    // 过滤出匹配的交易（包括0值交易）
+    // 过滤出匹配的交易（包括0值交易和失败的交易，只要产生了费用就统计）
     for (const tx of apiResult) {
       // 检查基本字段
       if (!tx.from) {
@@ -539,22 +724,22 @@ async function getTransactionsByAPI(
         continue;
       }
       
-      // 检查交易状态（包括0值交易）
-      if (tx.txreceipt_status !== '1') {
+      // 检查是否有交易费用（即使交易失败，只要产生了费用就统计）
+      const gasUsed = BigInt(tx.gasUsed || '0');
+      const gasPrice = BigInt(tx.gasPrice || '0');
+      const fee = gasUsed * gasPrice;
+      
+      // 如果没有产生费用，跳过（可能是pending交易）
+      if (fee === 0n) {
         skippedFailedTx++;
         continue;
       }
       
-      // 所有条件都满足，添加交易（包括0值交易）
+      // 所有条件都满足，添加交易（包括0值交易和失败的交易，只要产生了费用）
       const timestamp = parseInt(tx.timeStamp);
       const date = new Date(timestamp * 1000).toISOString().split('T')[0];
       const value = BigInt(tx.value || '0');
       const valueBNB = ethers.formatEther(value);
-      
-      // 计算交易费用：gasUsed * gasPrice
-      const gasUsed = BigInt(tx.gasUsed || '0');
-      const gasPrice = BigInt(tx.gasPrice || '0');
-      const fee = gasUsed * gasPrice;
       const feeBNB = ethers.formatEther(fee);
 
       transactions.push({
@@ -571,14 +756,16 @@ async function getTransactionsByAPI(
       });
     }
     
-    console.log(`BSCScan API查询完成，API返回 ${apiResult.length} 条记录，过滤后找到 ${transactions.length} 笔匹配交易（from: ${fromAddress}, to: ${toAddress}）`);
-    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 交易失败=${skippedFailedTx}`);
+    const totalPages = allTransactions.length > 0 ? (allTransactions.length <= pageSize ? 1 : page - 1) : 0;
+    console.log(`BSCScan API查询完成，共查询 ${totalPages} 页，API返回 ${apiResult.length} 条记录，过滤后找到 ${transactions.length} 笔匹配交易（from: ${fromAddress}, to: ${toAddress}）`);
+    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 无费用交易=${skippedFailedTx}`);
     
     // 按日期统计
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
     let totalAmount = BigInt(0);
     let totalFee = BigInt(0);
 
+    console.log(`开始统计: 共 ${transactions.length} 笔交易`);
     transactions.forEach((tx) => {
       if (!byDate[tx.date]) {
         byDate[tx.date] = { count: 0, amount: '0', amountBNB: '0', fee: '0', feeBNB: '0' };
@@ -595,6 +782,9 @@ async function getTransactionsByAPI(
       totalAmount += BigInt(tx.value);
       totalFee += BigInt(tx.fee);
     });
+    
+    // 验证统计结果
+    console.log(`统计完成: 交易次数=${transactions.length}, 总金额=${ethers.formatEther(totalAmount)} BNB, 总费用=${ethers.formatEther(totalFee)} BNB`);
 
     return {
       transactions: transactions.sort((a, b) => b.timestamp - a.timestamp),
@@ -764,7 +954,7 @@ async function getTransactionsByRPC(
                   continue; // 地址不匹配，跳过
                 }
                 
-                // 地址匹配，获取receipt确认交易成功（包括0值交易）
+                // 地址匹配，获取receipt确认（包括0值交易和失败的交易，只要产生了费用就统计）
                 const txHash = tx.hash;
                 if (!txHash) continue;
                 
@@ -779,30 +969,35 @@ async function getTransactionsByRPC(
                   }
                 }
                 
-                if (receipt && receipt.status === '0x1') {
+                // 只要有receipt（说明交易已上链），就检查是否有费用产生
+                if (receipt) {
                   const timestamp = parseInt(block.timestamp || '0x0', 16);
                   const date = new Date(timestamp * 1000).toISOString().split('T')[0];
                   const value = BigInt(tx.value || '0x0');
                   const valueBNB = ethers.formatEther(value);
                   
-                  // 计算交易费用：gasUsed * gasPrice
+                  // 计算交易费用：gasUsed * gasPrice（即使交易失败，只要产生了费用就统计）
                   const gasUsed = BigInt(receipt.gasUsed || '0x0');
                   const gasPrice = BigInt(tx.gasPrice || receipt.effectiveGasPrice || '0x0');
                   const fee = gasUsed * gasPrice;
-                  const feeBNB = ethers.formatEther(fee);
+                  
+                  // 只要产生了费用，就统计这笔交易（包括金额为0和失败的交易）
+                  if (fee > 0n) {
+                    const feeBNB = ethers.formatEther(fee);
 
-                  transactions.push({
-                    hash: txHash,
-                    from: tx.from,
-                    to: tx.to,
-                    value: value.toString(),
-                    valueBNB: valueBNB,
-                    timestamp: timestamp,
-                    date: date,
-                    blockNumber: blockNum,
-                    fee: fee.toString(),
-                    feeBNB: feeBNB,
-                  });
+                    transactions.push({
+                      hash: txHash,
+                      from: tx.from,
+                      to: tx.to,
+                      value: value.toString(),
+                      valueBNB: valueBNB,
+                      timestamp: timestamp,
+                      date: date,
+                      blockNumber: blockNum,
+                      fee: fee.toString(),
+                      feeBNB: feeBNB,
+                    });
+                  }
                 }
               } catch (err) {
                 // 忽略单个交易错误，继续处理
@@ -842,6 +1037,7 @@ async function getTransactionsByRPC(
     let totalAmount = BigInt(0);
     let totalFee = BigInt(0);
 
+    console.log(`RPC查询开始统计: 共 ${transactions.length} 笔交易`);
     transactions.forEach((tx) => {
       if (!byDate[tx.date]) {
         byDate[tx.date] = { count: 0, amount: '0', amountBNB: '0', fee: '0', feeBNB: '0' };
@@ -858,6 +1054,8 @@ async function getTransactionsByRPC(
       totalAmount += BigInt(tx.value);
       totalFee += BigInt(tx.fee);
     });
+
+    console.log(`RPC查询统计完成: 交易次数=${transactions.length}, 总金额=${ethers.formatEther(totalAmount)} BNB, 总费用=${ethers.formatEther(totalFee)} BNB`);
 
     return {
       transactions: transactions.sort((a, b) => b.timestamp - a.timestamp),
@@ -876,7 +1074,7 @@ async function getTransactionsByRPC(
 
 /**
  * 获取指定地址之间的交易记录
- * 优先使用BSCScan API，如果API不可用则使用RPC查询
+ * 仅使用BSCScan API进行统计
  */
 export async function getTransactions(
   fromAddress: string,
@@ -900,14 +1098,9 @@ export async function getTransactions(
       console.log(`结束区块: ${endBlock}`);
     }
     
-    // 优先使用BSCScan API
-    try {
-      return await getTransactionsByAPI(fromAddress, toAddress, startBlock, endBlock);
-    } catch (apiError: any) {
-      console.warn('BSCScan API失败，使用RPC查询:', apiError.message);
-      // API失败时使用RPC作为备选
-      return await getTransactionsByRPC(fromAddress, toAddress, startBlock, endBlock);
-    }
+    // 仅使用BSCScan API进行统计
+    console.log('使用BSCScan API进行交易统计');
+    return await getTransactionsByAPI(fromAddress, toAddress, startBlock, endBlock);
   } catch (error: any) {
     console.error('Error in getTransactions:', error);
     throw new Error(`Failed to fetch transactions: ${error.message}`);
@@ -915,21 +1108,16 @@ export async function getTransactions(
 }
 
 /**
- * 获取钱包余额（优先使用BSCScan API，失败则使用RPC）
+ * 获取钱包所有BEP-20代币余额（仅使用BSCScan API）
  */
-export async function getBalance(address: string): Promise<string> {
+export async function getBalance(address: string): Promise<TokenBalance[]> {
   try {
-    // 优先使用BSCScan API
-    try {
-      return await getBalanceByAPI(address);
-    } catch (apiError: any) {
-      console.warn('BSCScan API失败，尝试使用RPC:', apiError.message);
-      // API失败时使用RPC作为备选
-      return await getBalanceDirect(address);
-    }
+    // 仅使用BSCScan API查询所有BEP-20代币余额
+    console.log('使用BSCScan API查询所有BEP-20代币余额');
+    return await getAllTokenBalancesByAPI(address);
   } catch (error: any) {
     console.error('Error in getBalance:', error);
-    throw new Error(`Failed to fetch balance: ${error.message}`);
+    throw new Error(`Failed to fetch token balances: ${error.message}`);
   }
 }
 
