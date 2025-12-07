@@ -35,7 +35,7 @@ async function callBSCScanAPI(params: Record<string, string>): Promise<any> {
   url.searchParams.append('apikey', BSCSCAN_API_KEY);
 
   const apiUrl = url.toString();
-  console.log(`调用BSCScan API V2: ${params.module}.${params.action} (地址: ${params.address})`);
+  console.log(`调用BSCScan API V2: ${params.module}.${params.action} (地址: ${params.address || 'N/A'})`);
   console.log(`API URL: ${apiUrl.replace(BSCSCAN_API_KEY, '***')}`); // 隐藏API key在日志中
 
   // 使用 axios，设置更长的超时时间（60秒）和连接超时（30秒）
@@ -88,12 +88,38 @@ async function callBSCScanAPI(params: Record<string, string>): Promise<any> {
       // 检查result是否为数组或有效数据
       if (data.result === null || data.result === undefined) {
         console.warn('BSCScan API V2返回null结果');
+        // 根据不同的 action 返回不同的默认值
+        // balance 查询应该返回 "0" 字符串，txlist 应该返回空数组
+        if (params.action === 'balance') {
+          return '0';
+        }
         return [];
       }
       
       return data.result;
     } catch (error: any) {
       lastError = error;
+      
+      // 处理 axios 错误
+      if (error.response) {
+        // API 返回了错误响应
+        const status = error.response.status;
+        const statusText = error.response.statusText;
+        const responseData = error.response.data;
+        console.error(`BSCScan API V2 HTTP错误: status=${status}, statusText=${statusText}`);
+        console.error(`响应数据:`, typeof responseData === 'string' ? responseData.substring(0, 200) : JSON.stringify(responseData).substring(0, 200));
+        
+        // 如果是 5xx 错误，可以重试
+        if (status >= 500 && attempt < maxRetries) {
+          const waitTime = attempt * 1000;
+          console.warn(`BSCScan API V2服务器错误 (尝试 ${attempt}/${maxRetries}): ${status}，${waitTime}ms 后重试...`);
+          await new Promise(resolve => setTimeout(resolve, waitTime));
+          continue;
+        }
+        
+        throw new Error(`BSCScan API HTTP错误: ${status} ${statusText}`);
+      }
+      
       const isTimeout = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT' || error.message?.includes('timeout');
       const isConnectionError = error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND' || error.code === 'ECONNRESET';
       
@@ -176,13 +202,30 @@ async function getBalanceByAPI(address: string): Promise<string> {
       tag: 'latest',
     });
     
+    // 检查返回结果
+    if (result === null || result === undefined) {
+      throw new Error('API返回空结果');
+    }
+    
     // BSCScan返回的是Wei（字符串），需要转换为BNB
-    const balance = BigInt(result);
+    let balance: bigint;
+    try {
+      // 确保 result 是字符串格式
+      const balanceStr = String(result);
+      balance = BigInt(balanceStr);
+    } catch (err: any) {
+      console.error(`无法解析余额结果: ${result}, 类型: ${typeof result}`);
+      throw new Error(`无效的余额格式: ${result}`);
+    }
+    
     const balanceBNB = ethers.formatEther(balance);
     console.log(`BSCScan API查询成功: ${balanceBNB} BNB`);
     return balanceBNB;
   } catch (error: any) {
-    console.warn(`BSCScan API查询余额失败: ${error.message}`);
+    console.error(`BSCScan API查询余额失败: ${error.message}`);
+    if (error.stack) {
+      console.error(`错误堆栈: ${error.stack.substring(0, 500)}`);
+    }
     throw error;
   }
 }
@@ -466,47 +509,70 @@ async function getTransactionsByAPI(
       throw new Error(`Invalid API response: ${typeof apiResult}`);
     }
     
+    console.log(`BSCScan API返回 ${apiResult.length} 条交易记录（过滤前）`);
+    
     const fromAddr = fromAddress.toLowerCase();
     const toAddr = toAddress.toLowerCase();
     const transactions: Transaction[] = [];
     
+    // 统计信息
+    let skippedNoFrom = 0;
+    let skippedNoTo = 0;
+    let skippedAddressMismatch = 0;
+    let skippedFailedTx = 0;
+    
     // 过滤出匹配的交易（包括0值交易）
     for (const tx of apiResult) {
-      // 检查地址匹配和交易成功
-      if (
-        tx.from &&
-        tx.to &&
-        tx.from.toLowerCase() === fromAddr &&
-        tx.to.toLowerCase() === toAddr &&
-        tx.txreceipt_status === '1' // 交易成功
-      ) {
-        const timestamp = parseInt(tx.timeStamp);
-        const date = new Date(timestamp * 1000).toISOString().split('T')[0];
-        const value = BigInt(tx.value || '0');
-        const valueBNB = ethers.formatEther(value);
-        
-        // 计算交易费用：gasUsed * gasPrice
-        const gasUsed = BigInt(tx.gasUsed || '0');
-        const gasPrice = BigInt(tx.gasPrice || '0');
-        const fee = gasUsed * gasPrice;
-        const feeBNB = ethers.formatEther(fee);
-
-        transactions.push({
-          hash: tx.hash,
-          from: tx.from,
-          to: tx.to,
-          value: value.toString(),
-          valueBNB: valueBNB,
-          timestamp: timestamp,
-          date: date,
-          blockNumber: parseInt(tx.blockNumber),
-          fee: fee.toString(),
-          feeBNB: feeBNB,
-        });
+      // 检查基本字段
+      if (!tx.from) {
+        skippedNoFrom++;
+        continue;
       }
+      if (!tx.to) {
+        skippedNoTo++;
+        continue;
+      }
+      
+      // 检查地址匹配
+      if (tx.from.toLowerCase() !== fromAddr || tx.to.toLowerCase() !== toAddr) {
+        skippedAddressMismatch++;
+        continue;
+      }
+      
+      // 检查交易状态（包括0值交易）
+      if (tx.txreceipt_status !== '1') {
+        skippedFailedTx++;
+        continue;
+      }
+      
+      // 所有条件都满足，添加交易（包括0值交易）
+      const timestamp = parseInt(tx.timeStamp);
+      const date = new Date(timestamp * 1000).toISOString().split('T')[0];
+      const value = BigInt(tx.value || '0');
+      const valueBNB = ethers.formatEther(value);
+      
+      // 计算交易费用：gasUsed * gasPrice
+      const gasUsed = BigInt(tx.gasUsed || '0');
+      const gasPrice = BigInt(tx.gasPrice || '0');
+      const fee = gasUsed * gasPrice;
+      const feeBNB = ethers.formatEther(fee);
+
+      transactions.push({
+        hash: tx.hash,
+        from: tx.from,
+        to: tx.to,
+        value: value.toString(),
+        valueBNB: valueBNB,
+        timestamp: timestamp,
+        date: date,
+        blockNumber: parseInt(tx.blockNumber),
+        fee: fee.toString(),
+        feeBNB: feeBNB,
+      });
     }
     
-    console.log(`BSCScan API查询完成，找到 ${transactions.length} 笔交易`);
+    console.log(`BSCScan API查询完成，API返回 ${apiResult.length} 条记录，过滤后找到 ${transactions.length} 笔匹配交易（from: ${fromAddress}, to: ${toAddress}）`);
+    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 交易失败=${skippedFailedTx}`);
     
     // 按日期统计
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
