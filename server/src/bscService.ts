@@ -1698,23 +1698,38 @@ export async function getTransactions(
 }
 
 /**
- * 使用 HTTP RPC 查询指定链上所有 ERC-20/BEP-20 代币余额
+ * BSC 链上已知的重要代币合约地址（用于确保这些代币被查询，即使没有交易记录）
  */
-async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc'): Promise<TokenBalance[]> {
+const BSC_KNOWN_TOKENS: { [address: string]: { symbol: string; name: string; decimals: string } } = {
+  '0xfd5840cd36d94d7229439859c0112a4185bc0255': {
+    symbol: 'vUSDT',
+    name: 'Venus USDT',
+    decimals: '8',
+  },
+  '0x55d398326f99059ff775485246999027b3197955': {
+    symbol: 'USDT',
+    name: 'Tether USD',
+    decimals: '18',
+  },
+  '0xe9e7cea3dedca5984780bafc599bd69add087d56': {
+    symbol: 'BUSD',
+    name: 'Binance USD',
+    decimals: '18',
+  },
+  '0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82': {
+    symbol: 'CAKE',
+    name: 'PancakeSwap Token',
+    decimals: '18',
+  },
+};
+
+/**
+ * 使用 HTTP RPC 查询指定链上所有 ERC-20/BEP-20 代币余额（内部实现，不包含 Moralis API 调用）
+ */
+async function getAllTokenBalancesByRPCInternal(address: string, chainKey: string = 'bsc'): Promise<TokenBalance[]> {
   const chain = EVM_CHAINS[chainKey as keyof typeof EVM_CHAINS] || EVM_CHAINS.bsc;
   
   try {
-    // 对于 BSC 链，优先使用 Moralis API
-    if (chainKey === 'bsc') {
-      try {
-        console.log(`尝试使用 Moralis API 查询 BSC 链上所有代币余额: ${address}`);
-        return await getAllTokenBalancesByMoralis(address);
-      } catch (moralisError: any) {
-        console.warn(`Moralis API 查询失败，回退到 RPC 方法: ${moralisError.message}`);
-        // 继续使用 RPC 方法
-      }
-    }
-    
     console.log(`使用 HTTP RPC 查询 ${chain.name} 链上所有代币余额: ${address}`);
     
     // 首先通过区块浏览器 API 获取所有代币交易记录，提取代币合约地址
@@ -1725,6 +1740,15 @@ async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc
     let hasMore = true;
     const uniqueTokenAddresses = new Set<string>();
     const tokenInfoMap = new Map<string, { symbol: string; name: string; decimals: string }>();
+    
+    // 对于 BSC 链，添加已知的重要代币到查询列表
+    if (chainKey === 'bsc') {
+      for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+        uniqueTokenAddresses.add(tokenAddr.toLowerCase());
+        tokenInfoMap.set(tokenAddr.toLowerCase(), tokenInfo);
+      }
+      console.log(`[${chain.name}] 已添加 ${Object.keys(BSC_KNOWN_TOKENS).length} 个已知代币到查询列表（包括 vUSDT）`);
+    }
     
     // 直接使用 tokentx 交易记录发现代币（免费 API 支持，跳过 tokenlist）
     console.log(`[${chain.name}] 使用 tokentx API 方法发现代币...`);
@@ -1900,6 +1924,59 @@ async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc
     console.error(`${chain.name} HTTP RPC 查询所有代币余额失败: ${error.message}`);
     throw error;
   }
+}
+
+/**
+ * 使用 HTTP RPC 查询指定链上所有 ERC-20/BEP-20 代币余额（公开接口，包含 Moralis API 调用）
+ */
+async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc'): Promise<TokenBalance[]> {
+  // 对于 BSC 链，优先使用 Moralis API，然后合并 RPC 方法的结果
+  if (chainKey === 'bsc') {
+    try {
+      console.log(`尝试使用 Moralis API 查询 BSC 链上所有代币余额: ${address}`);
+      const moralisBalances = await getAllTokenBalancesByMoralis(address);
+      
+      // Moralis API 查询成功，但可能遗漏一些代币（如余额为 0 或未被索引的）
+      // 继续使用 RPC 方法查询，然后合并结果
+      console.log(`Moralis API 找到 ${moralisBalances.length} 种代币，继续使用 RPC 方法补充查询...`);
+      
+      try {
+        const rpcBalances = await getAllTokenBalancesByRPCInternal(address, chainKey);
+        
+        // 合并结果：以 Moralis 的结果为主，RPC 的结果作为补充
+        const moralisAddresses = new Set(moralisBalances.map(t => t.contractAddress.toLowerCase()));
+        const mergedBalances = [...moralisBalances];
+        
+        // 添加 RPC 方法找到但 Moralis 没有的代币
+        for (const rpcToken of rpcBalances) {
+          if (!moralisAddresses.has(rpcToken.contractAddress.toLowerCase())) {
+            mergedBalances.push(rpcToken);
+            console.log(`RPC 方法补充发现代币: ${rpcToken.tokenSymbol} (${rpcToken.contractAddress})`);
+          }
+        }
+        
+        // 按余额从大到小排序
+        mergedBalances.sort((a, b) => {
+          const balanceA = parseFloat(a.balanceFormatted);
+          const balanceB = parseFloat(b.balanceFormatted);
+          return balanceB - balanceA;
+        });
+        
+        console.log(`合并后共找到 ${mergedBalances.length} 种代币（Moralis: ${moralisBalances.length}, RPC 补充: ${mergedBalances.length - moralisBalances.length}）`);
+        return mergedBalances;
+      } catch (rpcError: any) {
+        console.warn(`RPC 方法补充查询失败，仅返回 Moralis 结果: ${rpcError.message}`);
+        // 如果 RPC 方法失败，至少返回 Moralis 的结果
+        return moralisBalances;
+      }
+    } catch (moralisError: any) {
+      console.warn(`Moralis API 查询失败，回退到 RPC 方法: ${moralisError.message}`);
+      // 继续使用 RPC 方法
+    }
+  }
+  
+  // 对于非 BSC 链，或 Moralis API 失败时，直接使用 RPC 方法
+  return getAllTokenBalancesByRPCInternal(address, chainKey);
 }
 
 /**
