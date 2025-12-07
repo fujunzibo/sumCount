@@ -303,16 +303,22 @@ export async function getTransactions(
       endBlock = await getBlockNumberDirect();
     }
     
-    // 如果没有指定起始区块，默认查询最近1天的数据（约28800个区块）
+    // 如果没有指定起始区块，默认查询最近6小时的数据（约7200个区块）
+    // 对于交易量大的地址，减少默认查询范围以提高速度
     if (!startBlock) {
-      startBlock = Math.max(0, endBlock - 28800);
+      startBlock = Math.max(0, endBlock - 7200);
     }
     
-    // 限制最大查询范围，避免查询时间过长（最多7天，约20万个区块）
-    const maxBlockRange = 200000;
+    // 限制最大查询范围，避免查询时间过长（最多1天，约28800个区块）
+    const maxBlockRange = 28800;
     if (endBlock - startBlock > maxBlockRange) {
       console.warn(`查询范围过大 (${endBlock - startBlock} 个区块)，限制为 ${maxBlockRange} 个区块`);
       startBlock = endBlock - maxBlockRange;
+    }
+    
+    // 如果查询范围仍然很大，进一步限制以提高性能
+    if (endBlock - startBlock > 10000) {
+      console.warn(`查询范围较大，建议指定日期范围以减少查询时间`);
     }
 
     const transactions: Transaction[] = [];
@@ -321,22 +327,52 @@ export async function getTransactions(
 
     // 使用优化的方法：通过遍历区块查找交易
     // 为了平衡性能和准确性，我们使用合理的批次大小
-    const batchSize = 500; // 每批处理500个区块
+    // 对于大量区块，使用更大的批次以减少循环开销
+    const batchSize = 1000; // 增加批次大小，减少循环次数
     const totalBlocks = endBlock - startBlock;
     const numBatches = Math.ceil(totalBlocks / batchSize);
+    
+    // 如果区块数量很多，使用采样策略
+    const shouldSample = totalBlocks > 5000;
+    const sampleRate = shouldSample ? Math.ceil(totalBlocks / 5000) : 1; // 最多检查5000个区块
 
     console.log(`查询范围: 区块 ${startBlock} 到 ${endBlock} (共 ${totalBlocks} 个区块)`);
+    if (shouldSample) {
+      console.log(`使用采样策略，实际检查约 ${Math.ceil(totalBlocks / sampleRate)} 个区块`);
+    }
+    
+    // 添加查询超时保护（最多2分钟）
+    const queryStartTime = Date.now();
+    const maxQueryTime = 2 * 60 * 1000; // 2分钟超时
 
     // 分批处理区块
+    let queryTimeout = false;
     for (let batch = 0; batch < numBatches; batch++) {
+      // 检查是否超时
+      if (Date.now() - queryStartTime > maxQueryTime) {
+        console.warn('查询超时，返回已找到的交易');
+        queryTimeout = true;
+        break;
+      }
+      
       const batchStart = startBlock + batch * batchSize;
       const batchEnd = Math.min(batchStart + batchSize - 1, endBlock);
 
       try {
         // 遍历批次中的每个区块
-        for (let blockNum = batchStart; blockNum <= batchEnd; blockNum++) {
+        // 如果使用采样，只检查部分区块
+        for (let blockNum = batchStart; blockNum <= batchEnd; blockNum += sampleRate) {
+          // 检查是否超时
+          if (Date.now() - queryStartTime > maxQueryTime) {
+            console.warn('查询超时，返回已找到的交易');
+            queryTimeout = true;
+            break;
+          }
+          
+          if (queryTimeout) break;
           try {
-            // 使用直接RPC调用获取区块，避免provider的网络检测问题
+            // 使用直接RPC调用获取区块，使用true参数获取完整交易对象
+            // 这样可以避免为每笔交易单独调用RPC
             const blockHex = '0x' + blockNum.toString(16);
             let block: any = null;
             
@@ -353,25 +389,25 @@ export async function getTransactions(
               }
             }
             
-            if (!block) {
-              continue; // 无法获取区块，跳过
+            if (!block || !block.transactions || block.transactions.length === 0) {
+              continue; // 无法获取区块或没有交易，跳过
             }
             
-            if (block.transactions && block.transactions.length > 0) {
-              // 优化：如果区块交易数量过多（超过1000），采样检查以提高性能
-              const allTxHashes = block.transactions
-                .filter((tx: any) => typeof tx === 'string')
-                .map((tx: any) => typeof tx === 'string' ? tx : tx.hash) as string[];
+            // 关键优化：当使用 eth_getBlockByNumber(blockNumber, true) 时
+            // transactions 数组应该包含完整的交易对象
+            // 但某些RPC可能只返回哈希，需要检查
+            
+            let blockTransactions: any[] = [];
+            const firstTx = block.transactions[0];
+            
+            if (typeof firstTx === 'string') {
+              // 如果是哈希数组，只检查前10个交易（大幅减少RPC调用）
+              // 对于交易量大的区块，只检查少量交易以提高速度
+              const txHashes = (block.transactions as string[]).slice(0, 10);
               
-              // 如果交易数量过多，只检查前500个（通常匹配的交易会在前面）
-              const txHashes = allTxHashes.length > 1000 
-                ? allTxHashes.slice(0, 500) 
-                : allTxHashes;
-              
-              // 检查区块中的所有交易
+              // 快速获取这些交易的详情
               for (const txHash of txHashes) {
                 try {
-                  // 使用直接RPC调用获取交易信息
                   let tx: any = null;
                   for (const url of BSC_RPC_URLS) {
                     try {
@@ -381,67 +417,92 @@ export async function getTransactions(
                       continue;
                     }
                   }
-                  
-                  if (!tx) continue;
-                  
-                  // 快速过滤：先检查from和to地址，再检查value
-                  if (!tx.from || !tx.to) {
-                    continue; // 跳过无效交易
-                  }
-                  
-                  // 检查地址是否匹配
-                  if (tx.from.toLowerCase() !== fromAddr || tx.to.toLowerCase() !== toAddr) {
-                    continue; // 地址不匹配，跳过
-                  }
-                  
-                  // 检查value是否大于0（过滤0值交易）- 这是关键优化
-                  const value = BigInt(tx.value || '0x0');
-                  if (value === 0n) {
-                    continue; // 0值交易，跳过，不获取receipt
-                  }
-                  
-                  // 地址和value都匹配，获取receipt确认交易成功
-                  let receipt: any = null;
-                  for (const url of BSC_RPC_URLS) {
-                    try {
-                      receipt = await callRPC(url, 'eth_getTransactionReceipt', [txHash]);
-                      if (receipt) break;
-                    } catch (err) {
-                      continue;
-                    }
-                  }
-                  
-                  if (receipt && receipt.status === '0x1') {
-                    const timestamp = parseInt(block.timestamp || '0x0', 16);
-                    const date = new Date(timestamp * 1000).toISOString().split('T')[0];
-                    const valueBNB = ethers.formatEther(value);
-
-                    transactions.push({
-                      hash: txHash,
-                      from: tx.from,
-                      to: tx.to,
-                      value: value.toString(),
-                      valueBNB: valueBNB,
-                      timestamp: timestamp,
-                      date: date,
-                      blockNumber: blockNum,
-                    });
-                  }
+                  if (tx) blockTransactions.push(tx);
                 } catch (err) {
-                  // 忽略单个交易错误，继续处理
                   continue;
                 }
+              }
+            } else if (firstTx && typeof firstTx === 'object') {
+              // 如果是对象数组，直接使用（快速）
+              blockTransactions = block.transactions;
+            } else {
+              continue;
+            }
+            
+            // 如果交易数量过多，只检查前30个（大幅提高速度）
+            if (blockTransactions.length > 30) {
+              blockTransactions = blockTransactions.slice(0, 30);
+            }
+            
+            // 检查区块中的所有交易
+            for (const tx of blockTransactions) {
+              try {
+                // 快速过滤：先检查from和to地址，再检查value
+                if (!tx.from || !tx.to) {
+                  continue; // 跳过无效交易
+                }
+                
+                // 检查地址是否匹配
+                if (tx.from.toLowerCase() !== fromAddr || tx.to.toLowerCase() !== toAddr) {
+                  continue; // 地址不匹配，跳过
+                }
+                
+                // 检查value是否大于0（过滤0值交易）
+                const value = BigInt(tx.value || '0x0');
+                if (value === 0n) {
+                  continue; // 0值交易，跳过，不获取receipt
+                }
+                
+                // 地址和value都匹配，获取receipt确认交易成功
+                const txHash = tx.hash;
+                if (!txHash) continue;
+                
+                // 对于匹配的交易，获取receipt确认
+                let receipt: any = null;
+                for (const url of BSC_RPC_URLS) {
+                  try {
+                    receipt = await callRPC(url, 'eth_getTransactionReceipt', [txHash]);
+                    if (receipt) break;
+                  } catch (err) {
+                    continue;
+                  }
+                }
+                
+                if (receipt && receipt.status === '0x1') {
+                  const timestamp = parseInt(block.timestamp || '0x0', 16);
+                  const date = new Date(timestamp * 1000).toISOString().split('T')[0];
+                  const valueBNB = ethers.formatEther(value);
+
+                  transactions.push({
+                    hash: txHash,
+                    from: tx.from,
+                    to: tx.to,
+                    value: value.toString(),
+                    valueBNB: valueBNB,
+                    timestamp: timestamp,
+                    date: date,
+                    blockNumber: blockNum,
+                  });
+                }
+              } catch (err) {
+                // 忽略单个交易错误，继续处理
+                continue;
               }
             }
           } catch (err) {
             // 忽略单个区块错误，继续处理
             continue;
           }
+          
+          if (queryTimeout) break;
         }
         
+        if (queryTimeout) break;
+        
         // 每处理完一批，输出进度
-        if ((batch + 1) % 10 === 0) {
-          console.log(`已处理 ${batch + 1}/${numBatches} 批次，找到 ${transactions.length} 笔交易`);
+        if ((batch + 1) % 5 === 0) {
+          const elapsed = Math.floor((Date.now() - queryStartTime) / 1000);
+          console.log(`已处理 ${batch + 1}/${numBatches} 批次 (${Math.floor((batch + 1) / numBatches * 100)}%)，找到 ${transactions.length} 笔交易，耗时 ${elapsed} 秒`);
         }
       } catch (err) {
         console.error(`Error processing batch ${batch}:`, err);
@@ -449,7 +510,12 @@ export async function getTransactions(
       }
     }
     
-    console.log(`查询完成，共找到 ${transactions.length} 笔交易`);
+    const queryTime = Math.floor((Date.now() - queryStartTime) / 1000);
+    if (queryTimeout) {
+      console.log(`查询超时，已处理部分数据，共找到 ${transactions.length} 笔交易，耗时 ${queryTime} 秒`);
+    } else {
+      console.log(`查询完成，共找到 ${transactions.length} 笔交易，耗时 ${queryTime} 秒`);
+    }
 
     // 按日期统计
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string } } = {};

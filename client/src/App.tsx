@@ -75,7 +75,9 @@ function App() {
         requestBody.endDate = endDateAToB;
       }
       
-      const response = await axios.post(`${API_BASE}/transactions/a-to-b`, requestBody);
+      const response = await axios.post(`${API_BASE}/transactions/a-to-b`, requestBody, {
+        timeout: 300000, // 5分钟超时
+      });
       setStatsAToB(response.data);
     } catch (err: any) {
       setError(`获取A到B交易失败: ${err.response?.data?.error || err.message}`);
@@ -101,7 +103,9 @@ function App() {
         requestBody.endDate = endDateBToC;
       }
       
-      const response = await axios.post(`${API_BASE}/transactions/b-to-c`, requestBody);
+      const response = await axios.post(`${API_BASE}/transactions/b-to-c`, requestBody, {
+        timeout: 300000, // 5分钟超时
+      });
       setStatsBToC(response.data);
     } catch (err: any) {
       setError(`获取B到C交易失败: ${err.response?.data?.error || err.message}`);
