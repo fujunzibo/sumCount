@@ -45,6 +45,7 @@ function App() {
     tokenDecimal: string;
     balance: string;
     balanceFormatted: string;
+    chain?: string; // 链标识：'BSC' 或 'Ethereum'
   }
   
   const [balanceB, setBalanceB] = useState<TokenBalance[] | null>(null);
@@ -69,7 +70,8 @@ function App() {
     setError(null);
     try {
       const response = await axios.post(`${API_BASE}/balance`, { 
-        address: walletB
+        address: walletB,
+        chain: 'all' // 查询所有链（BSC 和 Ethereum）
       });
       setBalanceB(response.data.tokens || []);
     } catch (err: any) {
@@ -417,25 +419,24 @@ function App() {
         </div>
         {balanceB !== null && balanceB.length > 0 && (
           <div className="table-container" style={{ marginTop: '8px' }}>
-            <h3>BEP-20 代币余额</h3>
             <table>
               <thead>
                 <tr>
+                  <th>链</th>
                   <th>代币符号</th>
                   <th>代币名称</th>
                   <th>余额</th>
-                  <th>合约地址</th>
                 </tr>
               </thead>
               <tbody>
                 {balanceB.map((token, index) => (
                   <tr key={token.contractAddress || index}>
+                    <td style={{ fontWeight: 'bold', color: token.chain === 'BSC' ? '#F3BA2F' : '#627EEA' }}>
+                      {token.chain || 'Unknown'}
+                    </td>
                     <td style={{ fontWeight: 'bold' }}>{token.tokenSymbol}</td>
                     <td>{token.tokenName}</td>
                     <td style={{ fontFamily: 'monospace' }}>{parseFloat(token.balanceFormatted).toFixed(6)}</td>
-                    <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
-                      {token.contractAddress}
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -444,7 +445,7 @@ function App() {
         )}
         {balanceB !== null && balanceB.length === 0 && (
           <div style={{ marginTop: '8px', color: '#666' }}>
-            该地址没有BEP-20代币余额
+            该地址没有代币余额
           </div>
         )}
       </div>

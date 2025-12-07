@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { getTransactions, getBalance } from './bscService';
+import { getTransactions, getBalance, getTransactionByHash, getTokenBalance } from './bscService';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -18,18 +18,19 @@ interface TransactionQuery {
   endBlock?: number;
   startDate?: string; // YYYY-MM-DD格式
   endDate?: string; // YYYY-MM-DD格式
+  contractAddress?: string; // 代币合约地址（可选，用于过滤特定代币的交易）
 }
 
 // 获取A到B的交易记录
 app.post('/api/transactions/a-to-b', async (req, res) => {
   try {
-    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate } = req.body as TransactionQuery;
+    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate);
+    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
     res.json(transactions);
   } catch (error: any) {
     console.error('Error fetching A to B transactions:', error);
@@ -40,13 +41,13 @@ app.post('/api/transactions/a-to-b', async (req, res) => {
 // 获取B到C的交易记录
 app.post('/api/transactions/b-to-c', async (req, res) => {
   try {
-    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate } = req.body as TransactionQuery;
+    const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate);
+    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
     res.json(transactions);
   } catch (error: any) {
     console.error('Error fetching B to C transactions:', error);
@@ -54,21 +55,80 @@ app.post('/api/transactions/b-to-c', async (req, res) => {
   }
 });
 
-// 获取钱包所有BEP-20代币余额
+// 获取钱包所有代币余额（支持多链查询）
 app.post('/api/balance', async (req, res) => {
   try {
-    const { address } = req.body;
+    const { address, chain } = req.body; // chain: 'ethereum' | 'bsc' | 'all'
     
     if (!address) {
       return res.status(400).json({ error: 'address is required' });
     }
 
-    console.log(`查询所有BEP-20代币余额: ${address}`);
-    const tokenBalances = await getBalance(address);
+    const chainToQuery = chain || 'all'; // 默认查询所有链
+    console.log(`查询代币余额: ${address}, 链: ${chainToQuery}`);
+    const tokenBalances = await getBalance(address, chainToQuery);
     console.log(`余额查询成功: 找到 ${tokenBalances.length} 种代币`);
-    res.json({ address, tokens: tokenBalances });
+    res.json({ address, chain: chainToQuery, tokens: tokenBalances });
   } catch (error: any) {
     console.error('Error fetching token balances:', error);
+    console.error('Error stack:', error.stack);
+    res.status(500).json({ 
+      error: error.message || 'Internal server error',
+      details: process.env.NODE_ENV === 'development' ? error.stack : undefined
+    });
+  }
+});
+
+// 通过交易哈希查询交易详情
+app.post('/api/transaction', async (req, res) => {
+  try {
+    const { txHash } = req.body;
+    
+    if (!txHash) {
+      return res.status(400).json({ error: 'txHash is required' });
+    }
+
+    console.log(`查询交易详情: ${txHash}`);
+    const transaction = await getTransactionByHash(txHash);
+    res.json({ txHash, transaction });
+  } catch (error: any) {
+    console.error('Error fetching transaction:', error);
+    console.error('Error stack:', error.stack);
+    res.status(500).json({ 
+      error: error.message || 'Internal server error',
+      details: process.env.NODE_ENV === 'development' ? error.stack : undefined
+    });
+  }
+});
+
+// 查询钱包中特定代币的余额
+app.post('/api/token-balance', async (req, res) => {
+  try {
+    const { address, contractAddress } = req.body;
+    
+    if (!address) {
+      return res.status(400).json({ error: 'address is required' });
+    }
+    
+    if (!contractAddress) {
+      return res.status(400).json({ error: 'contractAddress is required' });
+    }
+
+    console.log(`查询特定代币余额: 地址=${address}, 合约=${contractAddress}`);
+    const tokenBalance = await getTokenBalance(address, contractAddress);
+    
+    if (tokenBalance === null) {
+      res.json({ 
+        address, 
+        contractAddress, 
+        balance: null,
+        message: 'Token balance is 0 or token not found'
+      });
+    } else {
+      res.json({ address, contractAddress, balance: tokenBalance });
+    }
+  } catch (error: any) {
+    console.error('Error fetching token balance:', error);
     console.error('Error stack:', error.stack);
     res.status(500).json({ 
       error: error.message || 'Internal server error',
