@@ -66,8 +66,16 @@ async function callBSCScanAPI(params: Record<string, string>): Promise<any> {
       
       // BSCScan API V2返回格式：{status: "0"或"1", message: "OK"或错误信息, result: ...}
       if (data.status === '0') {
-        // 如果status是0，说明有错误
+        // 如果status是0，检查是否是"No transactions found"（这是正常情况，不是错误）
         const errorMsg = data.message || 'BSCScan API error';
+        if (errorMsg.toLowerCase().includes('no transactions found') || 
+            errorMsg.toLowerCase().includes('no transaction found')) {
+          // "No transactions found" 是正常情况，返回空数组
+          console.log('BSCScan API V2: 未找到交易（正常情况）');
+          return [];
+        }
+        
+        // 其他错误情况，抛出异常
         // 如果result是字符串，可能是错误详情
         if (typeof data.result === 'string' && data.result) {
           console.error(`BSCScan API V2错误详情: status=${data.status}, message=${errorMsg}, result=${data.result}`);
