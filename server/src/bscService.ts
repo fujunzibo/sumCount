@@ -65,23 +65,30 @@ async function callBSCScanAPI(params: Record<string, string>): Promise<any> {
       console.log(`BSCScan API V2响应: status=${data.status}, message=${data.message}`);
       
       // BSCScan API V2返回格式：{status: "0"或"1", message: "OK"或错误信息, result: ...}
+      // status=1, message=OK 才是正常情况
       if (data.status === '0') {
-        // 如果status是0，检查是否是"No transactions found"（这是正常情况，不是错误）
         const errorMsg = data.message || 'BSCScan API error';
+        
+        // 对于某些查询，status=0 且 message 包含 "No transactions found" 是正常情况（表示没有数据）
+        // 但对于其他情况，status=0 表示错误
         if (errorMsg.toLowerCase().includes('no transactions found') || 
             errorMsg.toLowerCase().includes('no transaction found')) {
-          // "No transactions found" 是正常情况，返回空数组
-          console.log('BSCScan API V2: 未找到交易（正常情况）');
-          return params.action === 'balance' || params.action === 'tokenbalance' ? '0' : [];
+          // "No transactions found" 对于查询列表来说是正常情况（没有数据），返回空数组
+          console.log(`BSCScan API V2: 未找到交易（正常情况，${params.action}）`);
+          // 根据不同的 action 返回不同的默认值
+          if (params.action === 'balance' || params.action === 'tokenbalance') {
+            return '0';
+          }
+          return [];
         }
         
-        // 对于 tokenbalance，如果余额为0，可能返回 "0" 字符串，这是正常情况
-        if (params.action === 'tokenbalance' && data.result === '0') {
+        // 对于 tokenbalance，如果余额为0，可能返回 status=0 但 result="0"，这是正常情况
+        if (params.action === 'tokenbalance' && (data.result === '0' || data.result === 0)) {
           console.log('BSCScan API V2: 代币余额为0（正常情况）');
           return '0';
         }
         
-        // 其他错误情况，抛出异常
+        // 其他 status=0 的情况都是错误
         // 如果result是字符串，可能是错误详情
         if (typeof data.result === 'string' && data.result) {
           console.error(`BSCScan API V2错误详情: status=${data.status}, message=${errorMsg}, result=${data.result}`);
@@ -589,6 +596,12 @@ export interface Transaction {
   blockNumber: number;
   fee: string; // 交易费用（Wei）
   feeBNB: string; // 交易费用（BNB）
+  // BEP-20 代币相关字段
+  tokenSymbol?: string;
+  tokenName?: string;
+  tokenDecimal?: string;
+  contractAddress?: string;
+  valueFormatted?: string; // 格式化后的代币数量
 }
 
 export interface TransactionStats {
@@ -610,7 +623,7 @@ export interface TransactionStats {
 }
 
 /**
- * 使用BSCScan API获取交易记录（快速，支持分页）
+ * 使用BSCScan API获取BEP-20代币交易记录（快速，支持分页）
  */
 async function getTransactionsByAPI(
   fromAddress: string,
@@ -619,7 +632,7 @@ async function getTransactionsByAPI(
   endBlock?: number
 ): Promise<TransactionStats> {
   try {
-    console.log(`使用BSCScan API查询交易: ${fromAddress} -> ${toAddress}`);
+    console.log(`使用BSCScan API查询BEP-20代币交易: ${fromAddress} -> ${toAddress}`);
     
     // BSCScan API 分页参数：每页最多10000条记录
     const pageSize = 10000;
@@ -627,12 +640,12 @@ async function getTransactionsByAPI(
     let page = 1;
     let hasMore = true;
     
-    // 分页获取所有交易
+    // 分页获取所有代币交易
     while (hasMore) {
       const params: Record<string, string> = {
         module: 'account',
-        action: 'txlist',
-        address: fromAddress,
+        action: 'tokentx',
+        address: fromAddress.toLowerCase(),
         sort: 'asc',
         page: page.toString(),
         offset: pageSize.toString(),
@@ -645,7 +658,7 @@ async function getTransactionsByAPI(
         params.endblock = endBlock.toString();
       }
       
-      console.log(`查询第 ${page} 页交易（每页 ${pageSize} 条）...`);
+      console.log(`查询第 ${page} 页代币交易（每页 ${pageSize} 条）...`);
       const apiResult = await callBSCScanAPI(params);
       
       if (!apiResult || !Array.isArray(apiResult) || apiResult.length === 0) {
@@ -670,7 +683,7 @@ async function getTransactionsByAPI(
     const apiResult = allTransactions;
     
     // 处理API返回结果
-    if (!apiResult) {
+    if (!apiResult || apiResult.length === 0) {
       // 如果没有结果，返回空统计
       console.log('BSCScan API返回空结果');
       return {
@@ -694,7 +707,7 @@ async function getTransactionsByAPI(
       throw new Error(`Invalid API response: ${typeof apiResult}`);
     }
     
-    console.log(`BSCScan API返回 ${apiResult.length} 条交易记录（过滤前）`);
+    console.log(`BSCScan API返回 ${apiResult.length} 条代币交易记录（过滤前）`);
     
     const fromAddr = fromAddress.toLowerCase();
     const toAddr = toAddress.toLowerCase();
@@ -704,9 +717,11 @@ async function getTransactionsByAPI(
     let skippedNoFrom = 0;
     let skippedNoTo = 0;
     let skippedAddressMismatch = 0;
-    let skippedFailedTx = 0;
+    let skippedNoFee = 0;
     
-    // 过滤出匹配的交易（包括0值交易和失败的交易，只要产生了费用就统计）
+    // 第一步：收集所有匹配的代币交易
+    const matchedTokenTxs: any[] = [];
+    
     for (const tx of apiResult) {
       // 检查基本字段
       if (!tx.from) {
@@ -718,47 +733,127 @@ async function getTransactionsByAPI(
         continue;
       }
       
-      // 检查地址匹配
+      // 检查地址匹配（代币交易的from和to字段）
       if (tx.from.toLowerCase() !== fromAddr || tx.to.toLowerCase() !== toAddr) {
         skippedAddressMismatch++;
         continue;
       }
       
-      // 检查是否有交易费用（即使交易失败，只要产生了费用就统计）
-      const gasUsed = BigInt(tx.gasUsed || '0');
-      const gasPrice = BigInt(tx.gasPrice || '0');
+      matchedTokenTxs.push(tx);
+    }
+    
+    console.log(`找到 ${matchedTokenTxs.length} 笔匹配的代币交易`);
+    
+    // 第二步：查询对应的普通交易以获取 gas 费用信息
+    // 通过查询 fromAddress 的所有普通交易，然后通过交易哈希匹配
+    const gasFeeMap = new Map<string, { gasUsed: bigint; gasPrice: bigint; fee: bigint }>();
+    
+    if (matchedTokenTxs.length > 0) {
+      // 收集所有需要查询的交易哈希
+      const txHashes = new Set(matchedTokenTxs.map(tx => tx.hash).filter(Boolean));
+      console.log(`需要查询 ${txHashes.size} 个交易哈希的 gas 费用信息`);
+      
+      // 查询 fromAddress 的普通交易（txlist），通过交易哈希匹配获取 gas 信息
+      try {
+        const txListParams: Record<string, string> = {
+          module: 'account',
+          action: 'txlist',
+          address: fromAddress.toLowerCase(),
+          sort: 'asc',
+          page: '1',
+          offset: '10000', // 查询最多10000条，应该足够匹配
+        };
+        
+        if (startBlock !== undefined) {
+          txListParams.startblock = startBlock.toString();
+        }
+        if (endBlock !== undefined) {
+          txListParams.endblock = endBlock.toString();
+        }
+        
+        console.log('查询普通交易以获取 gas 费用信息...');
+        const txListResult = await callBSCScanAPI(txListParams);
+        
+        if (txListResult && Array.isArray(txListResult)) {
+          // 遍历普通交易，找到匹配的交易哈希
+          for (const normalTx of txListResult) {
+            if (normalTx.hash && txHashes.has(normalTx.hash)) {
+              const gasUsed = BigInt(normalTx.gasUsed || '0');
+              const gasPrice = BigInt(normalTx.gasPrice || '0');
+              const fee = gasUsed * gasPrice;
+              
+              if (fee > 0n) {
+                gasFeeMap.set(normalTx.hash, { gasUsed, gasPrice, fee });
+              }
+            }
+          }
+          console.log(`从普通交易中获取到 ${gasFeeMap.size} 个交易的 gas 费用信息`);
+        }
+      } catch (err: any) {
+        console.warn(`查询普通交易失败，将使用代币交易中的 gas 信息（如果有）: ${err.message}`);
+      }
+    }
+    
+    // 第三步：处理匹配的代币交易
+    for (const tx of matchedTokenTxs) {
+      // 尝试从 gasFeeMap 中获取 gas 费用信息
+      let gasUsed = BigInt(0);
+      let gasPrice = BigInt(0);
+      
+      const gasInfo = gasFeeMap.get(tx.hash);
+      if (gasInfo) {
+        gasUsed = gasInfo.gasUsed;
+        gasPrice = gasInfo.gasPrice;
+      } else {
+        // 如果 gasFeeMap 中没有，尝试从代币交易数据中获取（某些 API 可能包含）
+        gasUsed = BigInt(tx.gasUsed || tx.gas || '0');
+        gasPrice = BigInt(tx.gasPrice || tx.gasPriceWei || '0');
+      }
+      
       const fee = gasUsed * gasPrice;
       
-      // 如果没有产生费用，跳过（可能是pending交易）
+      // 即使费用为0，也记录这笔交易（因为可能是代币转账，费用信息缺失）
       if (fee === 0n) {
-        skippedFailedTx++;
-        continue;
+        skippedNoFee++;
+        // 仍然记录交易，但费用为0
       }
       
       // 所有条件都满足，添加交易（包括0值交易和失败的交易，只要产生了费用）
       const timestamp = parseInt(tx.timeStamp);
       const date = new Date(timestamp * 1000).toISOString().split('T')[0];
-      const value = BigInt(tx.value || '0');
-      const valueBNB = ethers.formatEther(value);
+      
+      // 代币交易中的value是代币数量（最小单位），需要根据小数位转换
+      const tokenValue = BigInt(tx.value || '0');
+      const tokenDecimal = parseInt(tx.tokenDecimal || '18');
+      const valueFormatted = ethers.formatUnits(tokenValue, tokenDecimal);
+      
+      // 对于统计，我们仍然使用原始value（最小单位）
+      // valueBNB字段在这里表示代币数量（格式化后的）
       const feeBNB = ethers.formatEther(fee);
 
       transactions.push({
         hash: tx.hash,
         from: tx.from,
         to: tx.to,
-        value: value.toString(),
-        valueBNB: valueBNB,
+        value: tokenValue.toString(),
+        valueBNB: valueFormatted, // 这里存储格式化后的代币数量
         timestamp: timestamp,
         date: date,
         blockNumber: parseInt(tx.blockNumber),
         fee: fee.toString(),
         feeBNB: feeBNB,
+        // BEP-20 代币信息
+        tokenSymbol: tx.tokenSymbol || 'UNKNOWN',
+        tokenName: tx.tokenName || 'Unknown Token',
+        tokenDecimal: tx.tokenDecimal || '18',
+        contractAddress: tx.contractAddress?.toLowerCase(),
+        valueFormatted: valueFormatted,
       });
     }
     
     const totalPages = allTransactions.length > 0 ? (allTransactions.length <= pageSize ? 1 : page - 1) : 0;
     console.log(`BSCScan API查询完成，共查询 ${totalPages} 页，API返回 ${apiResult.length} 条记录，过滤后找到 ${transactions.length} 笔匹配交易（from: ${fromAddress}, to: ${toAddress}）`);
-    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 无费用交易=${skippedFailedTx}`);
+    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 无费用交易=${skippedNoFee}`);
     
     // 按日期统计
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
@@ -771,10 +866,12 @@ async function getTransactionsByAPI(
         byDate[tx.date] = { count: 0, amount: '0', amountBNB: '0', fee: '0', feeBNB: '0' };
       }
       byDate[tx.date].count++;
+      // 对于代币交易，amount存储原始代币数量（最小单位），amountBNB存储格式化后的代币数量
       byDate[tx.date].amount = (BigInt(byDate[tx.date].amount) + BigInt(tx.value)).toString();
-      byDate[tx.date].amountBNB = (
-        parseFloat(byDate[tx.date].amountBNB) + parseFloat(tx.valueBNB)
-      ).toFixed(8);
+      // 累加格式化后的代币数量（作为字符串相加，然后转换）
+      const currentAmountBNB = parseFloat(byDate[tx.date].amountBNB || '0');
+      const txAmountBNB = parseFloat(tx.valueBNB || '0');
+      byDate[tx.date].amountBNB = (currentAmountBNB + txAmountBNB).toFixed(8);
       byDate[tx.date].fee = (BigInt(byDate[tx.date].fee) + BigInt(tx.fee)).toString();
       byDate[tx.date].feeBNB = (
         parseFloat(byDate[tx.date].feeBNB) + parseFloat(tx.feeBNB)
@@ -784,13 +881,18 @@ async function getTransactionsByAPI(
     });
     
     // 验证统计结果
-    console.log(`统计完成: 交易次数=${transactions.length}, 总金额=${ethers.formatEther(totalAmount)} BNB, 总费用=${ethers.formatEther(totalFee)} BNB`);
+    // 对于代币交易，totalAmountBNB表示总代币数量（格式化后的）
+    const totalAmountFormatted = transactions.reduce((sum, tx) => {
+      return sum + parseFloat(tx.valueBNB || '0');
+    }, 0);
+    
+    console.log(`统计完成: 交易次数=${transactions.length}, 总代币数量=${totalAmountFormatted.toFixed(8)}, 总费用=${ethers.formatEther(totalFee)} BNB`);
 
     return {
       transactions: transactions.sort((a, b) => b.timestamp - a.timestamp),
       totalCount: transactions.length,
       totalAmount: totalAmount.toString(),
-      totalAmountBNB: ethers.formatEther(totalAmount),
+      totalAmountBNB: totalAmountFormatted.toFixed(8), // 格式化后的总代币数量
       totalFee: totalFee.toString(),
       totalFeeBNB: ethers.formatEther(totalFee),
       byDate,

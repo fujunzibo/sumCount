@@ -13,6 +13,12 @@ interface Transaction {
   blockNumber: number;
   fee: string;
   feeBNB: string;
+  // BEP-20 代币相关字段
+  tokenSymbol?: string;
+  tokenName?: string;
+  tokenDecimal?: string;
+  contractAddress?: string;
+  valueFormatted?: string;
 }
 
 interface TransactionStats {
@@ -244,7 +250,7 @@ function App() {
               <div className="value">{statsAToB.totalCount}</div>
             </div>
             <div className="stat-card">
-              <h3>总金额 (BNB)</h3>
+              <h3>总代币数量</h3>
               <div className="value">{parseFloat(statsAToB.totalAmountBNB).toFixed(6)}</div>
             </div>
             <div className="stat-card">
@@ -271,7 +277,7 @@ function App() {
 
           {chartDataAToB.length > 0 && (
             <div className="chart-container">
-              <h3>按日期统计 - 交易金额 (BNB)</h3>
+              <h3>按日期统计 - 交易金额</h3>
               <ResponsiveContainer width="100%" height={300}>
                 <LineChart data={chartDataAToB}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -279,7 +285,7 @@ function App() {
                   <YAxis />
                   <Tooltip />
                   <Legend />
-                  <Line type="monotone" dataKey="amount" stroke="#764ba2" strokeWidth={2} name="金额 (BNB)" />
+                  <Line type="monotone" dataKey="amount" stroke="#764ba2" strokeWidth={2} name="代币数量" />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -293,7 +299,9 @@ function App() {
                   <tr>
                     <th>日期</th>
                     <th>交易哈希</th>
-                    <th>金额 (BNB)</th>
+                    <th>代币符号</th>
+                    <th>代币数量</th>
+                    <th>交易费用 (BNB)</th>
                     <th>区块号</th>
                   </tr>
                 </thead>
@@ -301,10 +309,12 @@ function App() {
                   {statsAToB.transactions.map((tx) => (
                     <tr key={tx.hash}>
                       <td>{tx.date}</td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em' }}>
-                        {tx.hash.substring(0, 20)}...
+                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
+                        {tx.hash}
                       </td>
-                      <td>{parseFloat(tx.valueBNB).toFixed(6)}</td>
+                      <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
+                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.valueBNB).toFixed(6)}</td>
+                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.feeBNB).toFixed(8)}</td>
                       <td>{tx.blockNumber.toLocaleString()}</td>
                     </tr>
                   ))}
@@ -324,7 +334,7 @@ function App() {
                       <div className="value">{statsBToC.totalCount}</div>
                     </div>
                     <div className="stat-card">
-                      <h3>总金额 (BNB)</h3>
+                      <h3>总代币数量</h3>
                       <div className="value">{parseFloat(statsBToC.totalAmountBNB).toFixed(6)}</div>
                     </div>
                     <div className="stat-card">
@@ -351,7 +361,7 @@ function App() {
 
           {chartDataBToC.length > 0 && (
             <div className="chart-container">
-              <h3>按日期统计 - 交易金额 (BNB)</h3>
+              <h3>按日期统计 - 交易金额</h3>
               <ResponsiveContainer width="100%" height={300}>
                 <LineChart data={chartDataBToC}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -359,7 +369,7 @@ function App() {
                   <YAxis />
                   <Tooltip />
                   <Legend />
-                  <Line type="monotone" dataKey="amount" stroke="#764ba2" strokeWidth={2} name="金额 (BNB)" />
+                  <Line type="monotone" dataKey="amount" stroke="#764ba2" strokeWidth={2} name="代币数量" />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -373,7 +383,9 @@ function App() {
                   <tr>
                     <th>日期</th>
                     <th>交易哈希</th>
-                    <th>金额 (BNB)</th>
+                    <th>代币符号</th>
+                    <th>代币数量</th>
+                    <th>交易费用 (BNB)</th>
                     <th>区块号</th>
                   </tr>
                 </thead>
@@ -381,10 +393,12 @@ function App() {
                   {statsBToC.transactions.map((tx) => (
                     <tr key={tx.hash}>
                       <td>{tx.date}</td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em' }}>
-                        {tx.hash.substring(0, 20)}...
+                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
+                        {tx.hash}
                       </td>
-                      <td>{parseFloat(tx.valueBNB).toFixed(6)}</td>
+                      <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
+                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.valueBNB).toFixed(6)}</td>
+                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.feeBNB).toFixed(8)}</td>
                       <td>{tx.blockNumber.toLocaleString()}</td>
                     </tr>
                   ))}
@@ -395,19 +409,14 @@ function App() {
         </div>
       )}
 
-      <div className="button-group" style={{ marginTop: '30px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '20px' }}>
+      <div className="button-group" style={{ marginTop: '15px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
           <button onClick={fetchBalance} disabled={loadingBalance}>
             {loadingBalance ? '查询中...' : '查询B钱包所有资产余额'}
           </button>
-          {balanceB !== null && balanceB.length > 0 && (
-            <div className="balance-display">
-              <span style={{ fontWeight: 600, color: '#555', marginRight: '10px' }}>找到 {balanceB.length} 种代币:</span>
-            </div>
-          )}
         </div>
         {balanceB !== null && balanceB.length > 0 && (
-          <div className="table-container" style={{ marginTop: '10px' }}>
+          <div className="table-container" style={{ marginTop: '8px' }}>
             <h3>BEP-20 代币余额</h3>
             <table>
               <thead>
@@ -434,7 +443,7 @@ function App() {
           </div>
         )}
         {balanceB !== null && balanceB.length === 0 && (
-          <div style={{ marginTop: '10px', color: '#666' }}>
+          <div style={{ marginTop: '8px', color: '#666' }}>
             该地址没有BEP-20代币余额
           </div>
         )}
