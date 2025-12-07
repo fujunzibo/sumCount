@@ -11,6 +11,8 @@ interface Transaction {
   timestamp: number;
   date: string;
   blockNumber: number;
+  fee: string;
+  feeBNB: string;
 }
 
 interface TransactionStats {
@@ -18,7 +20,9 @@ interface TransactionStats {
   totalCount: number;
   totalAmount: string;
   totalAmountBNB: string;
-  byDate: { [date: string]: { count: number; amount: string; amountBNB: string } };
+  totalFee: string;
+  totalFeeBNB: string;
+  byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } };
 }
 
 const API_BASE = '/api';
@@ -299,16 +303,20 @@ function App() {
       {statsBToC && (
         <div className="stats-section">
           <h2>B → C 资金流统计</h2>
-          <div className="stats-summary">
-            <div className="stat-card">
-              <h3>总交易次数</h3>
-              <div className="value">{statsBToC.totalCount}</div>
-            </div>
-            <div className="stat-card">
-              <h3>总金额 (BNB)</h3>
-              <div className="value">{parseFloat(statsBToC.totalAmountBNB).toFixed(6)}</div>
-            </div>
-          </div>
+                  <div className="stats-summary">
+                    <div className="stat-card">
+                      <h3>总交易次数</h3>
+                      <div className="value">{statsBToC.totalCount}</div>
+                    </div>
+                    <div className="stat-card">
+                      <h3>总金额 (BNB)</h3>
+                      <div className="value">{parseFloat(statsBToC.totalAmountBNB).toFixed(6)}</div>
+                    </div>
+                    <div className="stat-card">
+                      <h3>总交易费用 (BNB)</h3>
+                      <div className="value">{parseFloat(statsBToC.totalFeeBNB).toFixed(6)}</div>
+                    </div>
+                  </div>
 
           {chartDataBToC.length > 0 && (
             <div className="chart-container">
