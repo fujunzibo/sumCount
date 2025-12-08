@@ -23,16 +23,29 @@ const MORALIS_API_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6IjQwZm
 
 // 初始化 Moralis（延迟初始化，只在第一次使用时初始化）
 let moralisInitialized = false;
+let moralisInitFailed = false;
 async function ensureMoralisInitialized() {
+  if (moralisInitFailed) {
+    throw new Error('Moralis 初始化已失败，跳过使用');
+  }
+  
   if (!moralisInitialized) {
     try {
+      console.log('正在初始化 Moralis...');
       await Moralis.start({
         apiKey: MORALIS_API_KEY,
       });
       moralisInitialized = true;
       console.log('Moralis 初始化成功');
     } catch (error: any) {
+      moralisInitFailed = true;
       console.error('Moralis 初始化失败:', error.message);
+      if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT') {
+        console.error('Moralis 连接错误，可能是网络问题或服务不可用');
+      }
+      if (error.stack) {
+        console.error('Moralis 初始化错误堆栈:', error.stack.substring(0, 500));
+      }
       throw error;
     }
   }
@@ -309,9 +322,97 @@ async function callChainExplorerAPI(chainKey: string, params: Record<string, str
     throw new Error(`不支持的链: ${chainKey}`);
   }
   
-  // 对于以太坊链和 BSC 链，使用 V2 API 和 chainid=1（免费 API 要求）
-  if (chainKey === 'ethereum' || chainKey === 'bsc') {
+  // 对于以太坊链，使用 V2 API 和 chainid=1（免费 API 要求）
+  if (chainKey === 'ethereum') {
     return callBSCScanAPI(params, '1');
+  }
+  
+  // 对于 BSC 链，使用 BSCScan 的 BSC API
+  if (chainKey === 'bsc') {
+    const url = new URL(BSCSCAN_BSC_API_URL);
+    Object.entries(params).forEach(([key, value]) => {
+      url.searchParams.append(key, value);
+    });
+    url.searchParams.append('apikey', BSCSCAN_API_KEY);
+
+    const apiUrl = url.toString();
+    console.log(`调用 BSC API: ${params.module}.${params.action} (地址: ${params.address || 'N/A'})`);
+
+    const maxRetries = 3;
+    let lastError: any = null;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await axios.get(apiUrl, {
+          timeout: 60000,
+          headers: {
+            'Accept': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          },
+          httpAgent: new http.Agent({ 
+            keepAlive: true,
+            timeout: 30000,
+          }),
+          httpsAgent: new https.Agent({ 
+            keepAlive: true,
+            timeout: 30000,
+          }),
+        });
+
+        const data = response.data;
+        console.log(`BSC API响应: status=${data.status}, message=${data.message}, result=${data.result ? (typeof data.result === 'string' ? data.result.substring(0, 50) : JSON.stringify(data.result).substring(0, 50)) : 'null'}`);
+        
+        if (data.status === '0') {
+          // 检查是否是"没有找到交易"的情况
+          if (data.message && data.message.includes('No transactions found')) {
+            console.log(`BSC API: 没有找到交易记录`);
+            return [];
+          }
+          // 对于 tokenbalance 查询，如果余额为 0，可能返回 status=0 但 result="0"
+          if (params.action === 'tokenbalance') {
+            if (data.result === '0' || data.result === 0 || data.result === '0x0') {
+              console.log(`BSC API: 代币余额为0（正常情况）`);
+              return '0';
+            }
+            // 检查是否是弃用端点错误
+            if (data.result && typeof data.result === 'string' && data.result.includes('deprecated V1 endpoint')) {
+              console.error(`BSC API 返回弃用端点错误: ${data.result}`);
+              throw new Error(`BSC API 调用失败: 使用了已弃用的 V1 端点，请检查 API Key 或升级到 V2 API`);
+            }
+            // 如果 result 存在且不是 "0"，可能是有效的余额值
+            if (data.result && data.result !== '0' && data.result !== 0 && typeof data.result === 'string' && !data.result.includes('deprecated')) {
+              console.log(`BSC API: status=0 但 result 有值，使用 result: ${data.result}`);
+              return String(data.result);
+            }
+          }
+          // 检查是否是 API Key 相关错误
+          if (data.message && (data.message.includes('Invalid API Key') || data.message.includes('Max rate limit') || data.message.includes('rate limit'))) {
+            throw new Error(`BSC API Key 错误或达到限流: ${data.message}`);
+          }
+          // 检查是否是弃用端点错误（在 message 中）
+          if (data.message && data.message.includes('deprecated')) {
+            throw new Error(`BSC API 调用失败: 使用了已弃用的 V1 端点，请检查 API Key 或升级到 V2 API`);
+          }
+          // 其他错误
+          throw new Error(`BSC API调用失败: ${data.message || 'Unknown error'}`);
+        }
+        
+        if (data.status === '1' && data.message === 'OK') {
+          return data.result;
+        }
+        
+        throw new Error(`BSC API返回未知状态: status=${data.status}, message=${data.message}`);
+      } catch (error: any) {
+        lastError = error;
+        if (attempt < maxRetries) {
+          const delay = attempt * 1000;
+          console.warn(`BSC API调用失败 (尝试 ${attempt}/${maxRetries}): ${error.message}，${delay}ms 后重试...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+    }
+    
+    throw new Error(`BSC API调用失败（已重试 ${maxRetries} 次）: ${lastError?.message || 'Unknown error'}`);
   }
   
   const url = new URL(chain.apiUrl);
@@ -384,6 +485,7 @@ async function callChainExplorerAPI(chainKey: string, params: Record<string, str
  * 调用 BSCScan 官方 API（用于查询 BSC 链）- 保持向后兼容
  */
 async function callBSCScanBSCAPI(params: Record<string, string>): Promise<any> {
+  // 直接调用 BSC API，避免循环调用
   return callChainExplorerAPI('bsc', params);
 }
 
@@ -427,6 +529,22 @@ async function callRPC(url: string, method: string, params: any[]): Promise<any>
     if (error.name === 'AbortError') {
       throw new Error('请求超时');
     }
+    
+    // 处理连接错误
+    const errorCode = error.code || error.name || '';
+    const errorMsg = error.message || String(error);
+    
+    if (errorCode === 'ECONNREFUSED' || errorMsg.includes('ECONNREFUSED')) {
+      throw new Error(`连接被拒绝: ${url}`);
+    } else if (errorCode === 'ENOTFOUND' || errorMsg.includes('ENOTFOUND')) {
+      throw new Error(`域名解析失败: ${url}`);
+    } else if (errorCode === 'ETIMEDOUT' || errorMsg.includes('timeout')) {
+      throw new Error(`请求超时: ${url}`);
+    } else if (error.name === 'AggregateError') {
+      const subErrors = error.errors?.map((e: any) => e.message || String(e)).join('; ') || '';
+      throw new Error(`聚合错误: ${subErrors || errorMsg}`);
+    }
+    
     throw error;
   }
 }
@@ -459,50 +577,209 @@ async function getTokenBalanceByRPC(
   const chain = EVM_CHAINS[chainKey as keyof typeof EVM_CHAINS] || EVM_CHAINS.bsc;
   const rpcUrls = chain.rpcUrls;
   
-  // 尝试使用 HTTP RPC 端点查询
+  // 尝试使用 HTTP RPC 端点查询（直接使用 RPC 调用，避免 JsonRpcProvider 的网络检测问题）
   for (const rpcUrl of rpcUrls) {
     try {
       console.log(`使用 ${chain.name} HTTP RPC 查询代币余额: ${address}, 合约: ${contractAddress}, RPC: ${rpcUrl}`);
       
-      // 创建 HTTP Provider
-      const provider = new ethers.JsonRpcProvider(rpcUrl);
+      // 直接使用 RPC 调用，避免 JsonRpcProvider 的网络检测问题
+      // 使用 callRPC 函数直接调用 eth_call 方法
       
-      // 创建代币合约实例
-      const tokenContract = new ethers.Contract(contractAddress, ERC20_ABI, provider);
+      // ERC-20 标准函数选择器
+      // balanceOf(address) = 0x70a08231
+      // decimals() = 0x313ce567
+      // symbol() = 0x95d89b41
+      // name() = 0x06fdde03
       
-      // 并发查询代币信息，设置超时
-      const queryPromise = Promise.all([
-        tokenContract.balanceOf(address),
-        tokenContract.decimals().catch(() => 18), // 如果失败，默认18
-        tokenContract.symbol().catch(() => 'UNKNOWN'),
-        tokenContract.name().catch(() => 'Unknown Token'),
+      const addressParam = address.toLowerCase().replace('0x', '').padStart(64, '0');
+      const balanceOfData = '0x70a08231' + addressParam;
+      
+      // 查询余额
+      const balanceHex = await callRPC(rpcUrl, 'eth_call', [
+        {
+          to: contractAddress.toLowerCase(),
+          data: balanceOfData,
+        },
+        'latest',
       ]);
       
-      // 设置10秒超时
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('查询超时')), 10000);
-      });
+      // 处理余额结果
+      // ERC-20 balanceOf 返回值应该是32字节（64个十六进制字符）
+      // 如果返回值过长，可能是格式错误，只取前64个字符
+      let balanceHexNormalized = balanceHex;
+      if (balanceHex && balanceHex.startsWith('0x')) {
+        const hexPart = balanceHex.substring(2);
+        // 如果 hex 部分超过64个字符，只取前64个字符
+        if (hexPart.length > 64) {
+          console.warn(`⚠️ RPC 返回的余额值格式异常（长度: ${hexPart.length}），只取前64个字符: ${balanceHex.substring(0, 66)}`);
+          balanceHexNormalized = '0x' + hexPart.substring(0, 64);
+        }
+      }
       
-      const [balance, decimals, symbol, name] = await Promise.race([queryPromise, timeoutPromise]);
+      let balanceBigInt: bigint;
+      if (!balanceHexNormalized || balanceHexNormalized === '0x' || balanceHexNormalized === '0x0') {
+        balanceBigInt = BigInt(0);
+      } else {
+        try {
+          balanceBigInt = BigInt(balanceHexNormalized);
+        } catch (err) {
+          console.warn(`无法解析余额: ${balanceHexNormalized}, 原始值: ${balanceHex}, 使用 0`);
+          balanceBigInt = BigInt(0);
+        }
+      }
       
-      const balanceBigInt = BigInt(balance.toString());
-      const decimalsNum = Number(decimals);
-      const balanceFormatted = ethers.formatUnits(balanceBigInt, decimalsNum);
+      // 检查是否是已知代币（特别是 vUSDT）
+      const contractAddrLower = contractAddress.toLowerCase();
+      const isVUSDTToken = contractAddrLower === '0xfd5840cd36d94d7229439859c0112a4185bc0255';
+      const knownTokenInfo = BSC_KNOWN_TOKENS[contractAddrLower];
       
-      console.log(`${chain.name} HTTP RPC 查询成功: ${symbol} 余额 = ${balanceFormatted} (来自 ${rpcUrl})`);
+      // 记录查询结果
+      if (balanceBigInt > 0n) {
+        console.log(`RPC 查询余额成功: ${contractAddress} = ${balanceHex} (${balanceBigInt.toString()})`);
+      } else {
+        if (isVUSDTToken) {
+          console.warn(`⚠️ vUSDT RPC 查询余额为 0: ${contractAddress}, 原始值: ${balanceHex}, 这可能不正确！`);
+        } else {
+          console.log(`RPC 查询余额为 0: ${contractAddress}`);
+        }
+      }
+      
+      // 查询 decimals（如果失败，默认18）
+      // 对于已知代币（如 vUSDT），使用已知的 decimals
+      let decimalsNum = 18;
+      if (knownTokenInfo) {
+        decimalsNum = parseInt(knownTokenInfo.decimals);
+        console.log(`使用已知代币 ${knownTokenInfo.symbol} 的 decimals: ${decimalsNum}`);
+      } else {
+        try {
+          const decimalsHex = await callRPC(rpcUrl, 'eth_call', [
+            {
+              to: contractAddress.toLowerCase(),
+              data: '0x313ce567',
+            },
+            'latest',
+          ]);
+          if (decimalsHex && decimalsHex !== '0x') {
+            decimalsNum = parseInt(decimalsHex, 16);
+          }
+        } catch (err) {
+          // 如果查询 decimals 失败，使用默认值18
+        }
+      }
+      
+      // 查询 symbol（如果失败，使用默认值）
+      // 注意：由于直接 RPC 调用解码字符串比较复杂，我们暂时使用默认值
+      // 实际的 symbol 和 name 会从交易记录中获取
+      let symbol = 'UNKNOWN';
+      let name = 'Unknown Token';
+      
+      // 尝试查询 symbol（简化版本，如果失败就使用默认值）
+      try {
+        const symbolHex = await callRPC(rpcUrl, 'eth_call', [
+          {
+            to: contractAddress.toLowerCase(),
+            data: '0x95d89b41',
+          },
+          'latest',
+        ]);
+        if (symbolHex && symbolHex !== '0x' && symbolHex.length > 66) {
+          // 尝试解码字符串（简化版本）
+          try {
+            const decoded = ethers.AbiCoder.defaultAbiCoder().decode(['string'], symbolHex);
+            if (decoded && decoded[0]) {
+              symbol = decoded[0];
+            }
+          } catch (decodeErr) {
+            // 解码失败，使用默认值
+          }
+        }
+      } catch (err) {
+        // 如果查询 symbol 失败，使用默认值
+      }
+      
+      // 尝试查询 name（简化版本，如果失败就使用默认值）
+      try {
+        const nameHex = await callRPC(rpcUrl, 'eth_call', [
+          {
+            to: contractAddress.toLowerCase(),
+            data: '0x06fdde03',
+          },
+          'latest',
+        ]);
+        if (nameHex && nameHex !== '0x' && nameHex.length > 66) {
+          // 尝试解码字符串（简化版本）
+          try {
+            const decoded = ethers.AbiCoder.defaultAbiCoder().decode(['string'], nameHex);
+            if (decoded && decoded[0]) {
+              name = decoded[0];
+            }
+          } catch (decodeErr) {
+            // 解码失败，使用默认值
+          }
+        }
+      } catch (err) {
+        // 如果查询 name 失败，使用默认值
+      }
+      
+      // 对于已知代币，使用已知的信息和 decimals
+      const finalSymbol = knownTokenInfo?.symbol || symbol;
+      const finalName = knownTokenInfo?.name || name;
+      const finalDecimals = knownTokenInfo ? parseInt(knownTokenInfo.decimals) : decimalsNum;
+      
+      // 使用正确的 decimals 计算余额
+      const balanceFormatted = ethers.formatUnits(balanceBigInt, finalDecimals);
+      
+      // 即使余额为 0，也返回结果（让调用者决定是否包含）
+      // 这样已知代币（如 vUSDT）即使余额为 0 也能被查询到
+      if (balanceBigInt > 0n) {
+        console.log(`${chain.name} HTTP RPC 查询成功: ${finalSymbol} 余额 = ${balanceFormatted} (来自 ${rpcUrl}, decimals: ${finalDecimals})`);
+      } else {
+        if (isVUSDTToken) {
+          console.warn(`⚠️ ${chain.name} HTTP RPC 查询 vUSDT 余额为 0 (来自 ${rpcUrl})，这可能不正确！原始值: ${balanceHex}`);
+        } else {
+          console.log(`${chain.name} HTTP RPC 查询成功: ${finalSymbol} 余额 = 0 (来自 ${rpcUrl})`);
+        }
+      }
       
       return {
         contractAddress: contractAddress.toLowerCase(),
-        tokenSymbol: String(symbol),
-        tokenName: String(name),
-        tokenDecimal: decimalsNum.toString(),
+        tokenSymbol: finalSymbol,
+        tokenName: finalName,
+        tokenDecimal: finalDecimals.toString(),
         balance: balanceBigInt.toString(),
         balanceFormatted: balanceFormatted,
         chain: chain.name,
         chainId: chain.chainId,
       };
     } catch (error: any) {
-      console.warn(`HTTP RPC ${rpcUrl} 查询失败: ${error.message}`);
+      const errorCode = error.code || error.name || '';
+      const errorMsg = error.message || String(error);
+      
+      // 检查是否是网络检测失败的错误
+      if (errorMsg.includes('failed to detect network') || errorMsg.includes('cannot start up')) {
+        console.warn(`HTTP RPC ${rpcUrl} 网络检测失败，跳过此节点: ${errorMsg}`);
+        // 继续尝试下一个 RPC 端点
+        continue;
+      }
+      
+      // 详细记录不同类型的错误
+      if (errorCode === 'ECONNREFUSED' || errorMsg.includes('ECONNREFUSED')) {
+        console.warn(`HTTP RPC ${rpcUrl} 连接被拒绝: ${errorMsg}`);
+      } else if (errorCode === 'ENOTFOUND' || errorMsg.includes('ENOTFOUND')) {
+        console.warn(`HTTP RPC ${rpcUrl} 域名解析失败: ${errorMsg}`);
+      } else if (errorCode === 'ETIMEDOUT' || errorMsg.includes('timeout') || errorMsg.includes('超时')) {
+        console.warn(`HTTP RPC ${rpcUrl} 请求超时: ${errorMsg}`);
+      } else if (error.name === 'AggregateError') {
+        console.warn(`HTTP RPC ${rpcUrl} 聚合错误: ${errorMsg}`);
+        if (error.errors && Array.isArray(error.errors)) {
+          error.errors.forEach((err: any, index: number) => {
+            console.warn(`  子错误 ${index + 1}: ${err.message || err}`);
+          });
+        }
+      } else {
+        console.warn(`HTTP RPC ${rpcUrl} 查询失败: ${errorMsg}`);
+      }
+      
       // 继续尝试下一个 RPC 端点
       continue;
     }
@@ -725,8 +1002,46 @@ let currentProviderIndex = 0;
 function getProvider(): ethers.JsonRpcProvider {
   if (!providerInstance) {
     // 只在第一次使用时创建，使用当前索引的URL
-    providerInstance = new ethers.JsonRpcProvider(BSC_RPC_URLS[currentProviderIndex]);
+    // 使用 Network 对象明确指定网络，避免自动检测
+    try {
+      const network = new ethers.Network('BSC', 56);
+      const newProvider = new ethers.JsonRpcProvider(
+        BSC_RPC_URLS[currentProviderIndex],
+        network
+      );
+      
+      providerInstance = newProvider;
+      
+      // 在后台尝试获取网络信息，如果失败则忽略（Provider 仍然可以使用）
+      // 使用 setTimeout 延迟执行，避免阻塞主流程
+      setTimeout(() => {
+        newProvider.getNetwork().catch(() => {
+          // 忽略网络检测错误，Provider 仍然可以使用
+          console.warn('Provider 网络检测失败，但 Provider 仍然可用');
+        });
+      }, 0);
+    } catch (error: any) {
+      const errorMsg = error.message || String(error);
+      if (errorMsg.includes('failed to detect network') || errorMsg.includes('cannot start up')) {
+        console.warn(`Provider 网络检测失败: ${errorMsg}`);
+        // 即使网络检测失败，也尝试继续使用 Provider
+        // 创建一个新的 Provider 实例
+        const network = new ethers.Network('BSC', 56);
+        providerInstance = new ethers.JsonRpcProvider(
+          BSC_RPC_URLS[currentProviderIndex],
+          network
+        );
+      } else {
+        console.error(`创建 Provider 失败: ${errorMsg}`);
+        throw error;
+      }
+    }
   }
+  
+  if (!providerInstance) {
+    throw new Error('无法创建 Provider 实例');
+  }
+  
   return providerInstance;
 }
 
@@ -1613,29 +1928,70 @@ async function getAllTokenBalancesByMoralis(address: string): Promise<TokenBalan
     console.log(`使用 Moralis API 查询 BSC 链上所有代币余额: ${address}`);
     
     const chain = EvmChain.BSC;
-    const response = await Moralis.EvmApi.token.getWalletTokenBalances({
+    
+    // 设置超时，避免长时间等待
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('Moralis API 请求超时')), 30000); // 30秒超时
+    });
+    
+    const apiPromise = Moralis.EvmApi.token.getWalletTokenBalances({
       address,
       chain,
     });
     
+    const response = await Promise.race([apiPromise, timeoutPromise]);
+    
     const balances: TokenBalance[] = [];
     const results = response.toJSON();
     
+    console.log(`Moralis API 返回 ${Array.isArray(results) ? results.length : 0} 个代币结果`);
+    
+    // 检查是否包含 vUSDT
+    const vUSDTAddress = '0xfd5840cd36d94d7229439859c0112a4185bc0255';
+    let foundVUSDT = false;
+    
     for (const token of results) {
+      const tokenAddress = token.token_address?.toLowerCase() || '';
       const balance = BigInt(token.balance || '0');
-      const decimals = parseInt(String(token.decimals || '18'));
+      
+      // 对于已知代币，使用 tokenInfo 中的正确 decimals（如 vUSDT 是 8，不是 18）
+      // 这样可以确保余额计算正确
+      const knownTokenInfo = BSC_KNOWN_TOKENS[tokenAddress];
+      let decimals: number;
+      let tokenDecimal: string;
+      
+      if (knownTokenInfo) {
+        // 使用已知代币的正确 decimals
+        decimals = parseInt(knownTokenInfo.decimals);
+        tokenDecimal = knownTokenInfo.decimals;
+        console.log(`使用已知代币 ${knownTokenInfo.symbol} 的正确 decimals: ${decimals} (Moralis 返回: ${token.decimals || 'N/A'})`);
+      } else {
+        // 对于未知代币，使用 Moralis 返回的 decimals
+        decimals = parseInt(String(token.decimals || '18'));
+        tokenDecimal = String(token.decimals || '18');
+      }
+      
       const balanceFormatted = ethers.formatUnits(balance, decimals);
       
+      if (tokenAddress === vUSDTAddress) {
+        foundVUSDT = true;
+        console.log(`✅ Moralis API 找到 vUSDT: 余额 = ${balanceFormatted}, decimals = ${decimals}, 原始余额 = ${balance.toString()}`);
+      }
+      
       balances.push({
-        contractAddress: token.token_address?.toLowerCase() || '',
-        tokenSymbol: token.symbol || 'UNKNOWN',
-        tokenName: token.name || 'Unknown Token',
-        tokenDecimal: String(token.decimals || '18'),
+        contractAddress: tokenAddress,
+        tokenSymbol: knownTokenInfo?.symbol || token.symbol || 'UNKNOWN',
+        tokenName: knownTokenInfo?.name || token.name || 'Unknown Token',
+        tokenDecimal: tokenDecimal,
         balance: balance.toString(),
         balanceFormatted: balanceFormatted,
         chain: 'BSC',
         chainId: 56,
       });
+    }
+    
+    if (!foundVUSDT) {
+      console.warn(`Moralis API 未找到 vUSDT (${vUSDTAddress})，将使用 RPC/API 方法补充查询`);
     }
     
     // 按余额从大到小排序
@@ -1649,6 +2005,20 @@ async function getAllTokenBalancesByMoralis(address: string): Promise<TokenBalan
     return balances;
   } catch (error: any) {
     console.error(`Moralis API 查询失败: ${error.message}`);
+    if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND' || error.code === 'ETIMEDOUT') {
+      console.error('Moralis API 连接错误，可能是网络问题或服务不可用');
+    }
+    if (error.name === 'AggregateError') {
+      console.error('Moralis API 聚合错误，可能是多个连接尝试失败');
+      if (error.errors && Array.isArray(error.errors)) {
+        error.errors.forEach((err: any, index: number) => {
+          console.error(`  错误 ${index + 1}: ${err.message || err}`);
+        });
+      }
+    }
+    if (error.stack) {
+      console.error('Moralis API 错误堆栈:', error.stack.substring(0, 500));
+    }
     throw error;
   }
 }
@@ -1766,9 +2136,10 @@ async function getAllTokenBalancesByRPCInternal(address: string, chainKey: strin
         
         console.log(`[${chain.name}] 查询第 ${page} 页代币交易（每页 ${pageSize} 条）...`);
         try {
-          // 对于以太坊链和 BSC 链，使用 callBSCScanAPI（V2 API + chainid=1，免费 API 要求）
+          // 对于以太坊链，使用 callBSCScanAPI（V2 API + chainid=1，免费 API 要求）
+          // 对于 BSC 链，使用 callChainExplorerAPI（会使用 BSCScan BSC API）
           // 对于其他链，使用 callChainExplorerAPI
-          const apiResult = (chainKey === 'ethereum' || chainKey === 'bsc')
+          const apiResult = (chainKey === 'ethereum')
             ? await callBSCScanAPI(params, '1')
             : await callChainExplorerAPI(chainKey, params);
           
@@ -1840,16 +2211,23 @@ async function getAllTokenBalancesByRPCInternal(address: string, chainKey: strin
     for (let i = 0; i < tokenAddressesArray.length; i++) {
       const contractAddress = tokenAddressesArray[i];
       const promise = (async () => {
-        // 优先使用 RPC 查询（更快）
-        let result = await getTokenBalanceByRPC(address, contractAddress, chainKey);
+        // 获取代币信息（用于后续处理）
+        const tokenInfo = tokenInfoMap.get(contractAddress);
+        const isKnownToken = !!tokenInfo;
+        const isVUSDT = contractAddress.toLowerCase() === '0xfd5840cd36d94d7229439859c0112a4185bc0255';
         
-        // 如果 RPC 失败，使用区块浏览器 API 查询
-        if (result === null) {
-          const tokenInfo = tokenInfoMap.get(contractAddress);
+        // 对于 BSC 链，不使用 API 查询，只使用 RPC 查询
+        // 对于其他链（如 Ethereum），可以使用 API 查询作为备选
+        let result: TokenBalance | null = null;
+        
+        // 直接使用 RPC 查询（对于所有代币，包括 vUSDT）
+        result = await getTokenBalanceByRPC(address, contractAddress, chainKey);
+        
+        // 对于非 BSC 链，如果 RPC 查询失败，可以尝试使用 API 查询作为备选
+        // 对于 BSC 链，只使用 RPC，不使用 API
+        if (chainKey !== 'bsc' && (result === null || (result && result.balance === '0'))) {
           try {
-            // 使用区块浏览器 API 查询余额
-            // 对于以太坊链和 BSC 链，使用 callBSCScanAPI（V2 API + chainid=1，免费 API 要求）
-            // 对于其他链，使用 callChainExplorerAPI
+            // 只对非 BSC 链使用 API 查询
             const balanceParams = {
               module: 'account',
               action: 'tokenbalance',
@@ -1857,15 +2235,23 @@ async function getAllTokenBalancesByRPCInternal(address: string, chainKey: strin
               address: address.toLowerCase(),
               tag: 'latest',
             };
-            const balanceResult = (chainKey === 'ethereum' || chainKey === 'bsc')
+            console.log(`[${chain.name}] RPC 查询失败或余额为 0，尝试使用 API 查询: ${contractAddress} (地址: ${address}, 代币: ${tokenInfo?.symbol || 'UNKNOWN'})`);
+            const balanceResult = (chainKey === 'ethereum')
               ? await callBSCScanAPI(balanceParams, '1')
               : await callChainExplorerAPI(chainKey, balanceParams);
             
             // 即使余额为 0，也要返回代币信息
             const balanceStr = String(balanceResult || '0');
             const balance = BigInt(balanceStr);
+            // 使用 tokenInfo 中的 decimals（对于 vUSDT 是 8），如果没有则使用默认值 18
             const decimals = parseInt(tokenInfo?.decimals || '18');
             const balanceFormatted = ethers.formatUnits(balance, decimals);
+            
+            if (isVUSDT) {
+              console.log(`✅ [${chain.name}] vUSDT API 查询结果: 余额 = ${balanceFormatted} (原始值: ${balanceStr}, decimals: ${decimals})`);
+            } else {
+              console.log(`[${chain.name}] API 查询结果: ${tokenInfo?.symbol || 'UNKNOWN'} 余额 = ${balanceFormatted} (原始值: ${balanceStr}, decimals: ${decimals})`);
+            }
             
             result = {
               contractAddress: contractAddress.toLowerCase(),
@@ -1878,20 +2264,57 @@ async function getAllTokenBalancesByRPCInternal(address: string, chainKey: strin
               chainId: chain.chainId,
             };
           } catch (apiError: any) {
-            // 即使查询失败，也尝试使用已知的代币信息创建一个结果（余额为 0）
-            if (tokenInfo) {
-              result = {
-                contractAddress: contractAddress.toLowerCase(),
-                tokenSymbol: tokenInfo.symbol || 'UNKNOWN',
-                tokenName: tokenInfo.name || 'Unknown Token',
-                tokenDecimal: tokenInfo.decimals || '18',
-                balance: '0',
-                balanceFormatted: '0.0',
-                chain: chain.name,
-                chainId: chain.chainId,
-              };
+            // API 查询失败，记录详细错误（只对非 BSC 链）
+            console.warn(`[${chain.name}] API 查询也失败: ${contractAddress} (${tokenInfo?.symbol || 'UNKNOWN'}), 错误: ${apiError.message}`);
+          }
+        }
+        
+        // 对于已知代币，如果所有查询都失败，至少返回代币信息（余额为 0）
+        if (result === null && tokenInfo) {
+          result = {
+            contractAddress: contractAddress.toLowerCase(),
+            tokenSymbol: tokenInfo.symbol || 'UNKNOWN',
+            tokenName: tokenInfo.name || 'Unknown Token',
+            tokenDecimal: tokenInfo.decimals || '18',
+            balance: '0',
+            balanceFormatted: '0.0',
+            chain: chain.name,
+            chainId: chain.chainId,
+          };
+        } else if (result && tokenInfo) {
+          // 如果 RPC 查询成功，但返回的代币信息不完整，使用 tokenInfoMap 中的信息补充
+          // 特别是对于已知代币，确保使用正确的 symbol、name 和 decimals
+          if (result.tokenSymbol === 'UNKNOWN' || result.tokenName === 'Unknown Token') {
+            result.tokenSymbol = tokenInfo.symbol || result.tokenSymbol;
+            result.tokenName = tokenInfo.name || result.tokenName;
+          }
+          // 对于已知代币，始终使用 tokenInfo 中的 decimals（如 vUSDT 是 8，不是 18）
+          if (tokenInfo.decimals) {
+            const correctDecimals = parseInt(tokenInfo.decimals);
+            const currentDecimals = parseInt(result.tokenDecimal);
+            if (correctDecimals !== currentDecimals) {
+              // 重新计算余额（使用正确的 decimals）
+              const balanceBigInt = BigInt(result.balance);
+              result.balanceFormatted = ethers.formatUnits(balanceBigInt, correctDecimals);
+              result.tokenDecimal = tokenInfo.decimals;
+              console.log(`[${chain.name}] 修正 ${tokenInfo.symbol} 的 decimals: ${currentDecimals} -> ${correctDecimals}, 余额: ${result.balanceFormatted}`);
             }
           }
+        }
+        
+        // 对于已知代币，如果所有查询都失败，至少返回代币信息（余额为 0）
+        // 注意：对于 BSC 链，我们已经只使用 RPC，所以这里主要是处理 RPC 查询失败的情况
+        if (result === null && tokenInfo) {
+          result = {
+            contractAddress: contractAddress.toLowerCase(),
+            tokenSymbol: tokenInfo.symbol || 'UNKNOWN',
+            tokenName: tokenInfo.name || 'Unknown Token',
+            tokenDecimal: tokenInfo.decimals || '18',
+            balance: '0',
+            balanceFormatted: '0.0',
+            chain: chain.name,
+            chainId: chain.chainId,
+          };
         }
         
         return result;
@@ -1908,6 +2331,69 @@ async function getAllTokenBalancesByRPCInternal(address: string, chainKey: strin
           }
         }
         promises.length = 0; // 清空数组
+      }
+    }
+    
+    // 确保所有已知代币（特别是 vUSDT）都被包含，即使余额为 0 或查询失败
+    if (chainKey === 'bsc') {
+      const existingAddresses = new Set(tokenBalances.map(t => t.contractAddress.toLowerCase()));
+      for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+        const addrLower = tokenAddr.toLowerCase();
+        if (!existingAddresses.has(addrLower)) {
+          const isVUSDT = addrLower === '0xfd5840cd36d94d7229439859c0112a4185bc0255';
+          
+          // 对于 BSC 链，只使用 RPC 查询，不使用 API
+          // 尝试使用 RPC 查询余额
+          try {
+            console.log(`[${chain.name}] ${tokenInfo.symbol} 不在结果中，尝试使用 RPC 查询...`);
+            const rpcResult = await getTokenBalanceByRPC(address, addrLower, chainKey);
+            if (rpcResult) {
+              tokenBalances.push(rpcResult);
+              console.log(`✅ [${chain.name}] ${tokenInfo.symbol} RPC 查询成功: 余额 = ${rpcResult.balanceFormatted}`);
+            } else {
+              // RPC 查询失败，添加代币信息（余额为 0）
+              tokenBalances.push({
+                contractAddress: addrLower,
+                tokenSymbol: tokenInfo.symbol,
+                tokenName: tokenInfo.name,
+                tokenDecimal: tokenInfo.decimals,
+                balance: '0',
+                balanceFormatted: '0.0',
+                chain: chain.name,
+                chainId: chain.chainId,
+              });
+            }
+          } catch (rpcError: any) {
+            console.warn(`[${chain.name}] ${tokenInfo.symbol} RPC 查询失败: ${rpcError.message}`);
+            // 即使查询失败，也添加代币信息（余额为 0），确保它出现在结果中
+            tokenBalances.push({
+              contractAddress: addrLower,
+              tokenSymbol: tokenInfo.symbol,
+              tokenName: tokenInfo.name,
+              tokenDecimal: tokenInfo.decimals,
+              balance: '0',
+              balanceFormatted: '0.0',
+              chain: chain.name,
+              chainId: chain.chainId,
+            });
+          }
+          
+          // 对于其他已知代币，直接添加（余额为 0）
+          if (false) { // 这个分支已经不需要了，保留代码结构
+            // 对于其他已知代币，直接添加（余额为 0）
+            console.log(`[${chain.name}] 添加已知代币到结果: ${tokenInfo.symbol} (${addrLower})`);
+            tokenBalances.push({
+              contractAddress: addrLower,
+              tokenSymbol: tokenInfo.symbol,
+              tokenName: tokenInfo.name,
+              tokenDecimal: tokenInfo.decimals,
+              balance: '0',
+              balanceFormatted: '0.0',
+              chain: chain.name,
+              chainId: chain.chainId,
+            });
+          }
+        }
       }
     }
     
@@ -1947,11 +2433,75 @@ async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc
         const moralisAddresses = new Set(moralisBalances.map(t => t.contractAddress.toLowerCase()));
         const mergedBalances = [...moralisBalances];
         
+        // 检查 Moralis 是否包含 vUSDT
+        const vUSDTAddress = '0xfd5840cd36d94d7229439859c0112a4185bc0255';
+        const moralisHasVUSDT = moralisAddresses.has(vUSDTAddress);
+        console.log(`Moralis 是否包含 vUSDT: ${moralisHasVUSDT}`);
+        
         // 添加 RPC 方法找到但 Moralis 没有的代币
+        // 特别关注 vUSDT，如果 Moralis 没有，优先使用 RPC 的结果
         for (const rpcToken of rpcBalances) {
-          if (!moralisAddresses.has(rpcToken.contractAddress.toLowerCase())) {
+          const rpcAddress = rpcToken.contractAddress.toLowerCase();
+          if (!moralisAddresses.has(rpcAddress)) {
             mergedBalances.push(rpcToken);
-            console.log(`RPC 方法补充发现代币: ${rpcToken.tokenSymbol} (${rpcToken.contractAddress})`);
+            if (rpcAddress === vUSDTAddress) {
+              console.log(`✅ RPC 方法找到 vUSDT: 余额 = ${rpcToken.balanceFormatted}`);
+            } else {
+              console.log(`RPC 方法补充发现代币: ${rpcToken.tokenSymbol} (${rpcToken.contractAddress})`);
+            }
+          } else if (rpcAddress === vUSDTAddress) {
+            // 如果 Moralis 和 RPC 都有 vUSDT，比较余额和 decimals
+            // 优先使用 RPC 的结果，因为它直接查询链上数据，更准确
+            const moralisVUSDT = moralisBalances.find(t => t.contractAddress.toLowerCase() === vUSDTAddress);
+            if (moralisVUSDT) {
+              const moralisBalance = parseFloat(moralisVUSDT.balanceFormatted);
+              const rpcBalance = parseFloat(rpcToken.balanceFormatted);
+              const moralisDecimals = parseInt(moralisVUSDT.tokenDecimal);
+              const rpcDecimals = parseInt(rpcToken.tokenDecimal);
+              
+              // 检查 decimals 是否正确（vUSDT 应该是 8）
+              const correctDecimals = 8;
+              const moralisDecimalsCorrect = moralisDecimals === correctDecimals;
+              const rpcDecimalsCorrect = rpcDecimals === correctDecimals;
+              
+              // 如果 RPC 的 decimals 正确，或者 RPC 的余额更大，使用 RPC 的结果
+              if (rpcDecimalsCorrect && !moralisDecimalsCorrect) {
+                console.log(`⚠️ vUSDT decimals 不一致: Moralis=${moralisDecimals}, RPC=${rpcDecimals}, 使用 RPC 结果（decimals 正确）`);
+                const index = mergedBalances.findIndex(t => t.contractAddress.toLowerCase() === vUSDTAddress);
+                if (index >= 0) {
+                  mergedBalances[index] = rpcToken;
+                }
+              } else if (Math.abs(rpcBalance - moralisBalance) > 0.01) {
+                // 如果余额差异较大（超过 0.01），使用 RPC 的结果
+                console.log(`⚠️ vUSDT 余额不一致: Moralis=${moralisBalance}, RPC=${rpcBalance}, 使用 RPC 结果`);
+                const index = mergedBalances.findIndex(t => t.contractAddress.toLowerCase() === vUSDTAddress);
+                if (index >= 0) {
+                  mergedBalances[index] = rpcToken;
+                }
+              } else {
+                console.log(`✅ vUSDT 余额一致: ${rpcBalance} (Moralis 和 RPC 结果相同)`);
+              }
+            }
+          }
+        }
+        
+        // 确保所有已知代币（特别是 vUSDT）都被包含，即使余额为 0
+        const mergedAddresses = new Set(mergedBalances.map(t => t.contractAddress.toLowerCase()));
+        for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+          const addrLower = tokenAddr.toLowerCase();
+          if (!mergedAddresses.has(addrLower)) {
+            // 已知代币不在结果中，添加它（即使余额为 0）
+            console.log(`添加已知代币到结果: ${tokenInfo.symbol} (${addrLower})`);
+            mergedBalances.push({
+              contractAddress: addrLower,
+              tokenSymbol: tokenInfo.symbol,
+              tokenName: tokenInfo.name,
+              tokenDecimal: tokenInfo.decimals,
+              balance: '0',
+              balanceFormatted: '0.0',
+              chain: 'BSC',
+              chainId: 56,
+            });
           }
         }
         
@@ -1966,17 +2516,100 @@ async function getAllTokenBalancesByRPC(address: string, chainKey: string = 'bsc
         return mergedBalances;
       } catch (rpcError: any) {
         console.warn(`RPC 方法补充查询失败，仅返回 Moralis 结果: ${rpcError.message}`);
+        if (rpcError.stack) {
+          console.warn(`RPC 方法错误堆栈: ${rpcError.stack.substring(0, 300)}`);
+        }
         // 如果 RPC 方法失败，至少返回 Moralis 的结果
-        return moralisBalances;
+        // 但确保所有已知代币（特别是 vUSDT）都被包含
+        const moralisAddresses = new Set(moralisBalances.map(t => t.contractAddress.toLowerCase()));
+        const finalBalances = [...moralisBalances];
+        
+        for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+          const addrLower = tokenAddr.toLowerCase();
+          if (!moralisAddresses.has(addrLower)) {
+            console.log(`添加已知代币到结果: ${tokenInfo.symbol} (${addrLower})`);
+            finalBalances.push({
+              contractAddress: addrLower,
+              tokenSymbol: tokenInfo.symbol,
+              tokenName: tokenInfo.name,
+              tokenDecimal: tokenInfo.decimals,
+              balance: '0',
+              balanceFormatted: '0.0',
+              chain: 'BSC',
+              chainId: 56,
+            });
+          }
+        }
+        
+        return finalBalances;
       }
     } catch (moralisError: any) {
       console.warn(`Moralis API 查询失败，回退到 RPC 方法: ${moralisError.message}`);
+      if (moralisError.stack) {
+        console.warn(`Moralis API 错误堆栈: ${moralisError.stack.substring(0, 300)}`);
+      }
       // 继续使用 RPC 方法
+      try {
+        const rpcBalances = await getAllTokenBalancesByRPCInternal(address, chainKey);
+        
+        // 确保所有已知代币（特别是 vUSDT）都被包含
+        const rpcAddresses = new Set(rpcBalances.map(t => t.contractAddress.toLowerCase()));
+        const finalBalances = [...rpcBalances];
+        
+        for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+          const addrLower = tokenAddr.toLowerCase();
+          if (!rpcAddresses.has(addrLower)) {
+            console.log(`添加已知代币到结果: ${tokenInfo.symbol} (${addrLower})`);
+            finalBalances.push({
+              contractAddress: addrLower,
+              tokenSymbol: tokenInfo.symbol,
+              tokenName: tokenInfo.name,
+              tokenDecimal: tokenInfo.decimals,
+              balance: '0',
+              balanceFormatted: '0.0',
+              chain: 'BSC',
+              chainId: 56,
+            });
+          }
+        }
+        
+        return finalBalances;
+      } catch (rpcError: any) {
+        console.error(`RPC 方法也失败: ${rpcError.message}`);
+        if (rpcError.stack) {
+          console.error(`RPC 方法错误堆栈: ${rpcError.stack.substring(0, 300)}`);
+        }
+        // 即使 RPC 方法失败，也至少返回已知代币（特别是 vUSDT）
+        console.log('RPC 方法失败，返回已知代币列表');
+        const knownTokenBalances: TokenBalance[] = [];
+        for (const [tokenAddr, tokenInfo] of Object.entries(BSC_KNOWN_TOKENS)) {
+          knownTokenBalances.push({
+            contractAddress: tokenAddr.toLowerCase(),
+            tokenSymbol: tokenInfo.symbol,
+            tokenName: tokenInfo.name,
+            tokenDecimal: tokenInfo.decimals,
+            balance: '0',
+            balanceFormatted: '0.0',
+            chain: 'BSC',
+            chainId: 56,
+          });
+        }
+        return knownTokenBalances;
+      }
     }
   }
   
   // 对于非 BSC 链，或 Moralis API 失败时，直接使用 RPC 方法
-  return getAllTokenBalancesByRPCInternal(address, chainKey);
+  try {
+    return await getAllTokenBalancesByRPCInternal(address, chainKey);
+  } catch (error: any) {
+    console.error(`${chainKey} 链 RPC 查询失败: ${error.message}`);
+    if (error.stack) {
+      console.error(`错误堆栈: ${error.stack.substring(0, 300)}`);
+    }
+    // 即使失败，也返回空数组而不是抛出错误
+    return [];
+  }
 }
 
 /**
@@ -2009,16 +2642,39 @@ export async function getBalance(address: string, chain?: 'ethereum' | 'bsc' | '
           console.log(`[并行] 开始查询 ${EVM_CHAINS[chainKey].name} 链...`);
           const balances = await getAllTokenBalancesByRPC(address, chainKey);
           console.log(`[并行] ${EVM_CHAINS[chainKey].name} 链查询完成: 找到 ${balances.length} 种代币`);
-          return balances;
+          return { chainKey, balances, success: true };
         } catch (error: any) {
           console.warn(`[并行] ${EVM_CHAINS[chainKey].name} 链查询失败: ${error.message}`);
-          return [];
+          if (error.stack) {
+            console.warn(`[并行] ${EVM_CHAINS[chainKey].name} 链错误堆栈: ${error.stack.substring(0, 300)}`);
+          }
+          return { chainKey, balances: [], success: false, error: error.message };
         }
       });
       
-      // 等待所有链的查询完成
-      const results = await Promise.all(promises);
-      const allBalances = results.flat();
+      // 使用 Promise.allSettled 确保即使某些链失败，其他链的结果也能返回
+      const results = await Promise.allSettled(promises);
+      const allBalances: TokenBalance[] = [];
+      let successCount = 0;
+      let failCount = 0;
+      
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          const { balances, success, chainKey } = result.value;
+          if (success) {
+            allBalances.push(...balances);
+            successCount++;
+          } else {
+            failCount++;
+            console.warn(`[并行] ${EVM_CHAINS[chainKey as keyof typeof EVM_CHAINS].name} 链查询失败，已跳过`);
+          }
+        } else {
+          failCount++;
+          console.error(`[并行] 链查询被拒绝: ${result.reason}`);
+        }
+      }
+      
+      console.log(`[并行] 查询完成: 成功 ${successCount} 个链，失败 ${failCount} 个链，共找到 ${allBalances.length} 种代币`);
       
       // 按链和余额排序
       allBalances.sort((a, b) => {
@@ -2039,7 +2695,13 @@ export async function getBalance(address: string, chain?: 'ethereum' | 'bsc' | '
     return [];
   } catch (error: any) {
     console.error('Error in getBalance:', error);
-    throw new Error(`Failed to fetch token balances: ${error.message}`);
+    if (error.stack) {
+      console.error('Error stack:', error.stack);
+    }
+    // 即使发生未预期的错误，也返回空数组而不是抛出错误
+    // 这样可以确保前端不会因为服务器错误而崩溃
+    console.warn('返回空数组以避免前端崩溃');
+    return [];
   }
 }
 
@@ -2125,4 +2787,6 @@ export async function getTransactionByHash(txHash: string): Promise<any> {
     throw new Error(`Failed to fetch transaction: ${error.message}`);
   }
 }
+
+
 

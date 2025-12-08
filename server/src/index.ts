@@ -67,8 +67,15 @@ app.post('/api/balance', async (req, res) => {
     const chainToQuery = chain || 'all'; // 默认查询所有链
     console.log(`查询代币余额: ${address}, 链: ${chainToQuery}`);
     const tokenBalances = await getBalance(address, chainToQuery);
-    console.log(`余额查询成功: 找到 ${tokenBalances.length} 种代币`);
-    res.json({ address, chain: chainToQuery, tokens: tokenBalances });
+    console.log(`余额查询完成: 找到 ${tokenBalances.length} 种代币`);
+    
+    // 即使返回空数组，也正常响应（可能是地址没有代币，或者某些链查询失败）
+    res.json({ 
+      address, 
+      chain: chainToQuery, 
+      tokens: tokenBalances,
+      count: tokenBalances.length
+    });
   } catch (error: any) {
     console.error('Error fetching token balances:', error);
     console.error('Error stack:', error.stack);
