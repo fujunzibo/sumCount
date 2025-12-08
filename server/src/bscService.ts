@@ -1961,6 +1961,13 @@ async function getTransactionsByMoralis(
     
     console.log(`Moralis API 查询完成: 显示所有 ${transactions.length} 笔交易（未过滤）`);
     console.log(`Moralis API 统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 总返回=${allTxs.length}, 成功处理=${transactions.length}`);
+    console.log(`查询参数: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}`);
+    if (transactions.length > 0) {
+      console.log(`前3条交易示例:`);
+      transactions.slice(0, 3).forEach((tx, idx) => {
+        console.log(`  ${idx + 1}. hash=${tx.hash}, from=${tx.from}, to=${tx.to}, token=${tx.tokenSymbol}, amount=${tx.valueBNB}`);
+      });
+    }
     
     // 如果指定了代币合约地址但没有找到交易，输出调试信息
     if (contractAddress && transactions.length === 0 && allTxs.length > 0) {
@@ -2126,10 +2133,10 @@ export async function getTransactions(
     }
     
     // 只使用 Moralis API 查询 BSC 链交易，不再使用 BSCScan API
-    console.log('使用 Moralis API 进行 BSC 链交易统计');
+    console.log(`使用 Moralis API 进行 BSC 链交易统计: ${fromAddress} -> ${toAddress}${contractAddress ? ` (代币合约: ${contractAddress})` : ''}`);
     try {
       const moralisResult = await getTransactionsByMoralis(fromAddress, toAddress, startBlock, endBlock, contractAddress);
-      console.log(`Moralis API 查询完成: 找到 ${moralisResult.totalCount} 笔交易`);
+      console.log(`Moralis API 查询完成: 找到 ${moralisResult.totalCount} 笔交易（不过滤，显示所有记录）`);
       return moralisResult;
     } catch (moralisError: any) {
       console.error(`Moralis API 查询失败: ${moralisError.message}`);
