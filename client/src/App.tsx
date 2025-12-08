@@ -109,7 +109,7 @@ function App() {
       }
       
       const response = await axios.post(`${API_BASE}/transactions/a-to-b`, requestBody, {
-        timeout: 300000, // 5分钟超时
+        timeout: 900000, // 15分钟超时（分页查询和大量交易需要更长时间）
       });
       setStatsAToB(response.data);
     } catch (err: any) {
@@ -142,7 +142,7 @@ function App() {
       }
       
       const response = await axios.post(`${API_BASE}/transactions/b-to-c`, requestBody, {
-        timeout: 300000, // 5分钟超时
+        timeout: 900000, // 15分钟超时（分页查询和大量交易需要更长时间）
       });
       setStatsBToC(response.data);
     } catch (err: any) {

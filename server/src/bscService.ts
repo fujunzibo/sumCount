@@ -1833,20 +1833,54 @@ async function getTransactionsByMoralis(
     const fromAddr = fromAddress.toLowerCase();
     const toAddr = toAddress.toLowerCase();
     
-    // 查询 fromAddress 的所有代币交易
-    const response = await Moralis.EvmApi.token.getWalletTokenTransfers({
-      address: fromAddress,
-      chain,
-      fromBlock: startBlock,
-      toBlock: endBlock,
-      contractAddresses: contractAddress ? [contractAddress] : undefined,
-    });
+    // 使用分页查询获取 fromAddress 的所有代币交易
+    let allTxs: any[] = [];
+    let cursor: string | null = null;
+    let page = 1;
+    const pageSize = 100; // Moralis API 默认每页最多 100 条
     
-    const results = response.toJSON();
+    console.log(`开始分页查询 fromAddress 的所有代币交易...`);
+    
+    do {
+      try {
+        const response = await Moralis.EvmApi.token.getWalletTokenTransfers({
+          address: fromAddress,
+          chain,
+          fromBlock: startBlock,
+          toBlock: endBlock,
+          contractAddresses: contractAddress ? [contractAddress] : undefined,
+          limit: pageSize,
+          cursor: cursor || undefined,
+        });
+        
+        const results = response.toJSON();
+        const pageTxs = results.result || [];
+        allTxs = allTxs.concat(pageTxs);
+        
+        // 获取下一页的 cursor
+        cursor = results.cursor || null;
+        
+        console.log(`第 ${page} 页: 返回 ${pageTxs.length} 条记录，累计 ${allTxs.length} 条，cursor: ${cursor ? '有' : '无'}`);
+        
+        page++;
+        
+        // 添加短暂延迟，避免 API 限流（减少延迟以提高速度）
+        if (cursor) {
+          await new Promise(resolve => setTimeout(resolve, 100)); // 从200ms减少到100ms
+        }
+      } catch (error: any) {
+        console.error(`分页查询第 ${page} 页失败: ${error.message}`);
+        // 如果单页失败，尝试继续，但最多重试一次
+        if (page === 1) {
+          throw error; // 第一页失败，直接抛出错误
+        }
+        break; // 后续页失败，停止分页
+      }
+    } while (cursor);
+    
+    console.log(`Moralis API 分页查询完成: 共返回 ${allTxs.length} 条代币交易记录（过滤前）`);
+    
     const transactions: Transaction[] = [];
-    
-    const allTxs = results.result || [];
-    console.log(`Moralis API 返回 ${allTxs.length} 条代币交易记录（过滤前）`);
     
     // 统计信息
     let skippedNoFrom = 0;
@@ -1895,24 +1929,28 @@ async function getTransactionsByMoralis(
       const decimals = parseInt(tx.token_decimals || '18');
       const valueFormatted = ethers.formatUnits(value, decimals);
       
-      // 获取交易费用（需要查询普通交易）
+      // 暂时跳过获取交易费用，以提高查询速度
+      // 如果交易数量很大，每条交易都查询费用会非常慢
+      // 后续可以优化为批量获取或异步获取
       let fee = BigInt(0);
       let feeBNB = '0';
-      try {
-        const txResponse = await Moralis.EvmApi.transaction.getTransaction({
-          transactionHash: tx.transaction_hash || '',
-          chain,
-        });
-        if (txResponse) {
-          const txData = txResponse.toJSON();
-          if (txData.gas && txData.gas_price) {
-            fee = BigInt(txData.gas) * BigInt(txData.gas_price);
-            feeBNB = ethers.formatEther(fee);
-          }
-        }
-      } catch (err) {
-        // 如果获取交易费用失败，继续处理
-      }
+      
+      // 如果需要获取交易费用，可以取消下面的注释，但会显著增加查询时间
+      // try {
+      //   const txResponse = await Moralis.EvmApi.transaction.getTransaction({
+      //     transactionHash: tx.transaction_hash || '',
+      //     chain,
+      //   });
+      //   if (txResponse) {
+      //     const txData = txResponse.toJSON();
+      //     if (txData.gas && txData.gas_price) {
+      //       fee = BigInt(txData.gas) * BigInt(txData.gas_price);
+      //       feeBNB = ethers.formatEther(fee);
+      //     }
+      //   }
+      // } catch (err) {
+      //   // 如果获取交易费用失败，继续处理
+      // }
       
       transactions.push({
         hash: tx.transaction_hash || '',
