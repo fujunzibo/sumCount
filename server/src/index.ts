@@ -55,24 +55,24 @@ app.post('/api/transactions/b-to-c', async (req, res) => {
   }
 });
 
-// 获取钱包所有代币余额（支持多链查询）
+// 获取钱包所有代币余额（只支持 BSC 链）
 app.post('/api/balance', async (req, res) => {
   try {
-    const { address, chain } = req.body; // chain: 'ethereum' | 'bsc' | 'all'
+    const { address, chain } = req.body; // chain: 'bsc' (其他链将被忽略)
     
     if (!address) {
       return res.status(400).json({ error: 'address is required' });
     }
 
-    const chainToQuery = chain || 'all'; // 默认查询所有链
-    console.log(`查询代币余额: ${address}, 链: ${chainToQuery}`);
+    const chainToQuery = chain || 'bsc'; // 默认只查询 BSC 链
+    console.log(`查询代币余额: ${address}, 链: ${chainToQuery} (只支持 BSC)`);
     const tokenBalances = await getBalance(address, chainToQuery);
     console.log(`余额查询完成: 找到 ${tokenBalances.length} 种代币`);
     
-    // 即使返回空数组，也正常响应（可能是地址没有代币，或者某些链查询失败）
+    // 即使返回空数组，也正常响应（可能是地址没有代币）
     res.json({ 
       address, 
-      chain: chainToQuery, 
+      chain: 'bsc', // 始终返回 BSC，因为只支持 BSC 链
       tokens: tokenBalances,
       count: tokenBalances.length
     });

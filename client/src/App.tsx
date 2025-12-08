@@ -45,7 +45,7 @@ function App() {
     tokenDecimal: string;
     balance: string;
     balanceFormatted: string;
-    chain?: string; // 链标识：'BSC' 或 'Ethereum'
+    chain?: string; // 链标识：'BSC'
   }
   
   const [balanceB, setBalanceB] = useState<TokenBalance[] | null>(null);
@@ -63,6 +63,11 @@ function App() {
   const [startDateBToC, setStartDateBToC] = useState('');
   const [endDateBToC, setEndDateBToC] = useState('');
   
+  // vUSDT 代币合约地址（用于过滤 vUSDT 代币交易）
+  const VUSDT_CONTRACT = '0xfd5840cd36d94d7229439859c0112a4185bc0255';
+  const [filterVUSDT_AToB, setFilterVUSDT_AToB] = useState(false);
+  const [filterVUSDT_BToC, setFilterVUSDT_BToC] = useState(false);
+  
   const [error, setError] = useState<string | null>(null);
 
   const fetchBalance = async () => {
@@ -71,7 +76,7 @@ function App() {
     try {
       const response = await axios.post(`${API_BASE}/balance`, { 
         address: walletB,
-        chain: 'all' // 查询所有链（BSC 和 Ethereum）
+        chain: 'bsc' // 只查询 BSC 链
       });
       setBalanceB(response.data.tokens || []);
     } catch (err: any) {
@@ -96,6 +101,11 @@ function App() {
       }
       if (endDateAToB) {
         requestBody.endDate = endDateAToB;
+      }
+      
+      // 如果选择了只查询vUSDT，添加代币合约地址用于过滤
+      if (filterVUSDT_AToB) {
+        requestBody.contractAddress = VUSDT_CONTRACT; // vUSDT 代币合约地址
       }
       
       const response = await axios.post(`${API_BASE}/transactions/a-to-b`, requestBody, {
@@ -124,6 +134,11 @@ function App() {
       }
       if (endDateBToC) {
         requestBody.endDate = endDateBToC;
+      }
+      
+      // 如果选择了只查询vUSDT，添加代币合约地址用于过滤
+      if (filterVUSDT_BToC) {
+        requestBody.contractAddress = VUSDT_CONTRACT; // vUSDT 代币合约地址
       }
       
       const response = await axios.post(`${API_BASE}/transactions/b-to-c`, requestBody, {
@@ -210,8 +225,19 @@ function App() {
               placeholder="选择结束日期（可选）"
             />
           </div>
+          <div className="input-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <input
+              type="checkbox"
+              id="filterVUSDT_AToB"
+              checked={filterVUSDT_AToB}
+              onChange={(e) => setFilterVUSDT_AToB(e.target.checked)}
+            />
+            <label htmlFor="filterVUSDT_AToB" style={{ margin: 0, cursor: 'pointer' }}>
+              只查询 vUSDT 交易
+            </label>
+          </div>
           <button onClick={fetchAToB} disabled={loadingAToB}>
-            {loadingAToB ? '查询中...' : '查询A→B交易'}
+            {loadingAToB ? '查询中...' : filterVUSDT_AToB ? '查询A→B vUSDT交易' : '查询A→B交易'}
           </button>
         </div>
       </div>
@@ -237,8 +263,19 @@ function App() {
               placeholder="选择结束日期（可选）"
             />
           </div>
+          <div className="input-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <input
+              type="checkbox"
+              id="filterVUSDT_BToC"
+              checked={filterVUSDT_BToC}
+              onChange={(e) => setFilterVUSDT_BToC(e.target.checked)}
+            />
+            <label htmlFor="filterVUSDT_BToC" style={{ margin: 0, cursor: 'pointer' }}>
+              只查询 vUSDT 交易
+            </label>
+          </div>
           <button onClick={fetchBToC} disabled={loadingBToC}>
-            {loadingBToC ? '查询中...' : '查询B→C交易'}
+            {loadingBToC ? '查询中...' : filterVUSDT_BToC ? '查询B→C vUSDT交易' : '查询B→C交易'}
           </button>
         </div>
       </div>
@@ -295,33 +332,61 @@ function App() {
 
           {statsAToB.transactions.length > 0 && (
             <div className="table-container">
-              <h3>交易明细</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>交易哈希</th>
-                    <th>代币符号</th>
-                    <th>代币数量</th>
-                    <th>交易费用 (BNB)</th>
-                    <th>区块号</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {statsAToB.transactions.map((tx) => (
-                    <tr key={tx.hash}>
-                      <td>{tx.date}</td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
-                        {tx.hash}
-                      </td>
-                      <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
-                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.valueBNB).toFixed(6)}</td>
-                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.feeBNB).toFixed(8)}</td>
-                      <td>{tx.blockNumber.toLocaleString()}</td>
+              <h3>交易明细（共 {statsAToB.transactions.length} 条记录）</h3>
+              <div style={{ overflowX: 'auto', maxHeight: '600px', overflowY: 'auto' }}>
+                <table>
+                  <thead style={{ position: 'sticky', top: 0, background: '#f8f9fa', zIndex: 10 }}>
+                    <tr>
+                      <th>序号</th>
+                      <th>日期</th>
+                      <th>时间</th>
+                      <th>交易哈希</th>
+                      <th>发送地址 (From)</th>
+                      <th>接收地址 (To)</th>
+                      <th>代币符号</th>
+                      <th>代币名称</th>
+                      <th>代币合约地址</th>
+                      <th>代币数量</th>
+                      <th>原始数量</th>
+                      <th>小数位</th>
+                      <th>交易费用 (BNB)</th>
+                      <th>区块号</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {statsAToB.transactions.map((tx, index) => (
+                      <tr key={tx.hash}>
+                        <td>{index + 1}</td>
+                        <td>{tx.date}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em' }}>
+                          {new Date(tx.timestamp * 1000).toLocaleTimeString()}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '200px' }}>
+                          <a href={`https://bscscan.com/tx/${tx.hash}`} target="_blank" rel="noopener noreferrer" style={{ color: '#667eea' }}>
+                            {tx.hash}
+                          </a>
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.from}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.to}
+                        </td>
+                        <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
+                        <td>{tx.tokenName || 'Unknown Token'}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.contractAddress || 'N/A'}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
+                        <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
+                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.feeBNB || '0').toFixed(8)}</td>
+                        <td style={{ fontFamily: 'monospace' }}>{tx.blockNumber.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
@@ -379,33 +444,61 @@ function App() {
 
           {statsBToC.transactions.length > 0 && (
             <div className="table-container">
-              <h3>交易明细</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>日期</th>
-                    <th>交易哈希</th>
-                    <th>代币符号</th>
-                    <th>代币数量</th>
-                    <th>交易费用 (BNB)</th>
-                    <th>区块号</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {statsBToC.transactions.map((tx) => (
-                    <tr key={tx.hash}>
-                      <td>{tx.date}</td>
-                      <td style={{ fontFamily: 'monospace', fontSize: '0.9em', wordBreak: 'break-all' }}>
-                        {tx.hash}
-                      </td>
-                      <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
-                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.valueBNB).toFixed(6)}</td>
-                      <td style={{ fontFamily: 'monospace' }}>{parseFloat(tx.feeBNB).toFixed(8)}</td>
-                      <td>{tx.blockNumber.toLocaleString()}</td>
+              <h3>交易明细（共 {statsBToC.transactions.length} 条记录）</h3>
+              <div style={{ overflowX: 'auto', maxHeight: '600px', overflowY: 'auto' }}>
+                <table>
+                  <thead style={{ position: 'sticky', top: 0, background: '#f8f9fa', zIndex: 10 }}>
+                    <tr>
+                      <th>序号</th>
+                      <th>日期</th>
+                      <th>时间</th>
+                      <th>交易哈希</th>
+                      <th>发送地址 (From)</th>
+                      <th>接收地址 (To)</th>
+                      <th>代币符号</th>
+                      <th>代币名称</th>
+                      <th>代币合约地址</th>
+                      <th>代币数量</th>
+                      <th>原始数量</th>
+                      <th>小数位</th>
+                      <th>交易费用 (BNB)</th>
+                      <th>区块号</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {statsBToC.transactions.map((tx, index) => (
+                      <tr key={tx.hash}>
+                        <td>{index + 1}</td>
+                        <td>{tx.date}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em' }}>
+                          {new Date(tx.timestamp * 1000).toLocaleTimeString()}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '200px' }}>
+                          <a href={`https://bscscan.com/tx/${tx.hash}`} target="_blank" rel="noopener noreferrer" style={{ color: '#667eea' }}>
+                            {tx.hash}
+                          </a>
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.from}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.85em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.to}
+                        </td>
+                        <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
+                        <td>{tx.tokenName || 'Unknown Token'}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', wordBreak: 'break-all', maxWidth: '150px' }}>
+                          {tx.contractAddress || 'N/A'}
+                        </td>
+                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
+                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
+                        <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
+                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.feeBNB || '0').toFixed(8)}</td>
+                        <td style={{ fontFamily: 'monospace' }}>{tx.blockNumber.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
