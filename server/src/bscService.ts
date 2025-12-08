@@ -1829,9 +1829,47 @@ async function getTransactionsByMoralis(
     await ensureMoralisInitialized();
     console.log(`使用 Moralis API 查询 BSC 链上代币交易: ${fromAddress} -> ${toAddress}${contractAddress ? ` (代币合约地址: ${contractAddress})` : ''}`);
     
+    // 验证和规范化地址格式
+    if (!fromAddress || typeof fromAddress !== 'string') {
+      throw new Error(`无效的 fromAddress: ${fromAddress}`);
+    }
+    if (!toAddress || typeof toAddress !== 'string') {
+      throw new Error(`无效的 toAddress: ${toAddress}`);
+    }
+    
+    // 移除可能的空格并转换为小写
+    const cleanedFromAddress = fromAddress.trim().toLowerCase();
+    const cleanedToAddress = toAddress.trim().toLowerCase();
+    
+    // 确保地址有 0x 前缀
+    const normalizedFromAddress = cleanedFromAddress.startsWith('0x') ? cleanedFromAddress : `0x${cleanedFromAddress}`;
+    const normalizedToAddress = cleanedToAddress.startsWith('0x') ? cleanedToAddress : `0x${cleanedToAddress}`;
+    const normalizedContractAddress = contractAddress ? (contractAddress.trim().toLowerCase().startsWith('0x') ? contractAddress.trim().toLowerCase() : `0x${contractAddress.trim().toLowerCase()}`) : undefined;
+    
+    // 验证地址长度（应该是 42 个字符：0x + 40 个十六进制字符）
+    if (normalizedFromAddress.length !== 42) {
+      throw new Error(`fromAddress 长度无效: ${normalizedFromAddress} (长度: ${normalizedFromAddress.length}, 期望: 42)`);
+    }
+    if (normalizedToAddress.length !== 42) {
+      throw new Error(`toAddress 长度无效: ${normalizedToAddress} (长度: ${normalizedToAddress.length}, 期望: 42)`);
+    }
+    
+    // 使用 ethers 验证地址格式
+    try {
+      ethers.getAddress(normalizedFromAddress); // 这会验证地址格式并返回校验和地址
+      ethers.getAddress(normalizedToAddress);
+      if (normalizedContractAddress) {
+        ethers.getAddress(normalizedContractAddress);
+      }
+    } catch (addrError: any) {
+      throw new Error(`地址格式无效: ${addrError.message}`);
+    }
+    
+    console.log(`地址规范化: fromAddress=${fromAddress} -> ${normalizedFromAddress}, toAddress=${toAddress} -> ${normalizedToAddress}, contractAddress=${contractAddress || '无'} -> ${normalizedContractAddress || '无'}`);
+    
     const chain = EvmChain.BSC;
-    const fromAddr = fromAddress.toLowerCase();
-    const toAddr = toAddress.toLowerCase();
+    const fromAddr = normalizedFromAddress;
+    const toAddr = normalizedToAddress;
     
     // 使用分页查询获取 fromAddress 的所有代币交易
     let allTxs: any[] = [];
@@ -1840,15 +1878,16 @@ async function getTransactionsByMoralis(
     const pageSize = 100; // Moralis API 默认每页最多 100 条
     
     console.log(`开始分页查询 fromAddress 的所有代币交易...`);
+    console.log(`查询参数详情: address=${normalizedFromAddress}, chain=BSC, fromBlock=${startBlock || '无'}, toBlock=${endBlock || '无'}, contractAddresses=${normalizedContractAddress || '无'}`);
     
     do {
       try {
         const response = await Moralis.EvmApi.token.getWalletTokenTransfers({
-          address: fromAddress,
+          address: normalizedFromAddress, // 使用规范化的小写地址
           chain,
           fromBlock: startBlock,
           toBlock: endBlock,
-          contractAddresses: contractAddress ? [contractAddress] : undefined,
+          contractAddresses: normalizedContractAddress ? [normalizedContractAddress] : undefined,
           limit: pageSize,
           cursor: cursor || undefined,
         });
@@ -1862,6 +1901,12 @@ async function getTransactionsByMoralis(
         
         console.log(`第 ${page} 页: 返回 ${pageTxs.length} 条记录，累计 ${allTxs.length} 条，cursor: ${cursor ? '有' : '无'}`);
         
+        // 如果是第一页且返回了数据，输出第一条记录的详细信息用于调试
+        if (page === 1 && pageTxs.length > 0) {
+          const firstTx = pageTxs[0];
+          console.log(`第一页第一条记录示例: hash=${firstTx.transaction_hash || 'N/A'}, from=${firstTx.from_address || 'N/A'}, to=${firstTx.to_address || 'N/A'}, token=${firstTx.token_symbol || 'N/A'}, value=${firstTx.value || '0'}`);
+        }
+        
         page++;
         
         // 添加短暂延迟，避免 API 限流（减少延迟以提高速度）
@@ -1870,8 +1915,12 @@ async function getTransactionsByMoralis(
         }
       } catch (error: any) {
         console.error(`分页查询第 ${page} 页失败: ${error.message}`);
+        console.error(`错误详情: ${JSON.stringify(error, null, 2)}`);
+        console.error(`查询参数: address=${normalizedFromAddress}, chain=BSC, fromBlock=${startBlock || '无'}, toBlock=${endBlock || '无'}, contractAddresses=${normalizedContractAddress || '无'}, cursor=${cursor || '无'}`);
         // 如果单页失败，尝试继续，但最多重试一次
         if (page === 1) {
+          // 第一页失败，输出更详细的错误信息
+          console.error(`第一页查询失败，这可能是地址格式问题或 API 限制`);
           throw error; // 第一页失败，直接抛出错误
         }
         break; // 后续页失败，停止分页
@@ -1879,6 +1928,41 @@ async function getTransactionsByMoralis(
     } while (cursor);
     
     console.log(`Moralis API 分页查询完成: 共返回 ${allTxs.length} 条代币交易记录（过滤前）`);
+    
+    // 如果返回 0 条记录，输出详细调试信息
+    if (allTxs.length === 0) {
+      console.warn(`⚠️ 警告：Moralis API 返回 0 条交易记录`);
+      console.warn(`查询参数: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}`);
+      console.warn(`区块范围: startBlock=${startBlock || '无'}, endBlock=${endBlock || '无'}`);
+      console.warn(`这可能意味着：1) 该地址确实没有代币交易；2) 需要检查地址格式或区块范围；3) 如果指定了 contractAddress，可能该地址没有该代币的交易`);
+      
+      // 如果指定了 contractAddress 但返回 0 条记录，尝试不指定 contractAddress 查询所有代币交易
+      if (contractAddress) {
+        console.log(`⚠️ 检测到指定了 contractAddress 但返回 0 条记录，尝试不指定 contractAddress 查询所有代币交易...`);
+        try {
+          const responseWithoutContract = await Moralis.EvmApi.token.getWalletTokenTransfers({
+            address: normalizedFromAddress,
+            chain,
+            fromBlock: startBlock,
+            toBlock: endBlock,
+            contractAddresses: undefined, // 不指定合约地址，查询所有代币
+            limit: 10, // 只查询前 10 条，用于测试
+          });
+          const resultsWithoutContract = responseWithoutContract.toJSON();
+          const txsWithoutContract = resultsWithoutContract.result || [];
+          if (txsWithoutContract.length > 0) {
+            console.warn(`✅ 发现：不指定 contractAddress 时，该地址有 ${txsWithoutContract.length} 条代币交易（仅测试前10条）`);
+            console.warn(`这说明该地址在该区块范围内有代币交易，但不是指定的 ${contractAddress} (vUSDT) 代币`);
+            const sampleTx = txsWithoutContract[0];
+            console.warn(`示例交易: token=${sampleTx.token_symbol || 'N/A'}, contractAddress=${sampleTx.address || 'N/A'}`);
+          } else {
+            console.warn(`⚠️ 即使不指定 contractAddress，该地址在该区块范围内也没有任何代币交易`);
+          }
+        } catch (testError: any) {
+          console.warn(`测试查询失败: ${testError.message}`);
+        }
+      }
+    }
     
     const transactions: Transaction[] = [];
     
@@ -1929,29 +2013,7 @@ async function getTransactionsByMoralis(
       const decimals = parseInt(tx.token_decimals || '18');
       const valueFormatted = ethers.formatUnits(value, decimals);
       
-      // 暂时跳过获取交易费用，以提高查询速度
-      // 如果交易数量很大，每条交易都查询费用会非常慢
-      // 后续可以优化为批量获取或异步获取
-      let fee = BigInt(0);
-      let feeBNB = '0';
-      
-      // 如果需要获取交易费用，可以取消下面的注释，但会显著增加查询时间
-      // try {
-      //   const txResponse = await Moralis.EvmApi.transaction.getTransaction({
-      //     transactionHash: tx.transaction_hash || '',
-      //     chain,
-      //   });
-      //   if (txResponse) {
-      //     const txData = txResponse.toJSON();
-      //     if (txData.gas && txData.gas_price) {
-      //       fee = BigInt(txData.gas) * BigInt(txData.gas_price);
-      //       feeBNB = ethers.formatEther(fee);
-      //     }
-      //   }
-      // } catch (err) {
-      //   // 如果获取交易费用失败，继续处理
-      // }
-      
+      // 先收集交易信息，费用信息稍后批量获取
       transactions.push({
         hash: tx.transaction_hash || '',
         from: tx.from_address || '',
@@ -1961,14 +2023,61 @@ async function getTransactionsByMoralis(
         timestamp: Math.floor(timestamp / 1000),
         date: date,
         blockNumber: parseInt(tx.block_number || '0'),
-        fee: fee.toString(),
-        feeBNB: feeBNB,
+        fee: '0', // 稍后批量获取
+        feeBNB: '0', // 稍后批量获取
         tokenSymbol: tx.token_symbol || 'UNKNOWN',
         tokenName: tx.token_name || 'Unknown Token',
         tokenDecimal: tx.token_decimals || '18',
         contractAddress: tx.address?.toLowerCase() || '',
         valueFormatted: valueFormatted,
       });
+    }
+    
+    // 批量获取交易费用（使用并发控制，避免超时和API限流）
+    if (transactions.length > 0) {
+      console.log(`开始批量获取 ${transactions.length} 条交易的费用信息（并发数: 10）...`);
+      const concurrency = 10; // 每次最多10个并发请求
+      
+      for (let i = 0; i < transactions.length; i += concurrency) {
+        const batch = transactions.slice(i, i + concurrency);
+        const batchPromises = batch.map(async (tx) => {
+          try {
+            const txResponse = await Moralis.EvmApi.transaction.getTransaction({
+              transactionHash: tx.hash,
+              chain,
+            });
+            if (txResponse) {
+              const txData = txResponse.toJSON();
+              if (txData.gas && txData.gas_price) {
+                const gasUsed = BigInt(txData.gas || '0');
+                const gasPrice = BigInt(txData.gas_price || '0');
+                const fee = gasUsed * gasPrice;
+                tx.fee = fee.toString();
+                tx.feeBNB = ethers.formatEther(fee);
+              }
+            }
+          } catch (err) {
+            // 如果获取交易费用失败，保持为0
+            // 不输出警告，避免日志过多
+          }
+        });
+        
+        // 等待当前批次完成
+        await Promise.all(batchPromises);
+        
+        // 批次之间添加短暂延迟，避免API限流
+        if (i + concurrency < transactions.length) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        
+        // 每处理100条交易输出一次进度
+        if ((i + concurrency) % 100 === 0 || i + concurrency >= transactions.length) {
+          const processed = Math.min(i + concurrency, transactions.length);
+          console.log(`已处理 ${processed}/${transactions.length} 条交易的费用信息 (${Math.round(processed / transactions.length * 100)}%)`);
+        }
+      }
+      
+      console.log(`批量获取交易费用完成`);
     }
     
     // 按日期统计
@@ -2000,7 +2109,19 @@ async function getTransactionsByMoralis(
     console.log(`Moralis API 查询完成: 显示所有 ${transactions.length} 笔交易（未过滤）`);
     console.log(`Moralis API 统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 总返回=${allTxs.length}, 成功处理=${transactions.length}`);
     console.log(`查询参数: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}`);
-    if (transactions.length > 0) {
+    
+    // 如果最终处理结果为 0，输出更详细的调试信息
+    if (transactions.length === 0) {
+      console.warn(`⚠️ 警告：最终处理结果为 0 笔交易`);
+      console.warn(`Moralis API 返回: ${allTxs.length} 条原始记录`);
+      console.warn(`跳过统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}`);
+      if (allTxs.length > 0) {
+        console.warn(`前3条原始记录示例:`);
+        allTxs.slice(0, 3).forEach((tx, idx) => {
+          console.warn(`  ${idx + 1}. hash=${tx.transaction_hash || 'N/A'}, from=${tx.from_address || 'N/A'}, to=${tx.to_address || 'N/A'}, token=${tx.token_symbol || 'N/A'}, value=${tx.value || '0'}`);
+        });
+      }
+    } else {
       console.log(`前3条交易示例:`);
       transactions.slice(0, 3).forEach((tx, idx) => {
         console.log(`  ${idx + 1}. hash=${tx.hash}, from=${tx.from}, to=${tx.to}, token=${tx.tokenSymbol}, amount=${tx.valueBNB}`);
@@ -2175,6 +2296,23 @@ export async function getTransactions(
     try {
       const moralisResult = await getTransactionsByMoralis(fromAddress, toAddress, startBlock, endBlock, contractAddress);
       console.log(`Moralis API 查询完成: 找到 ${moralisResult.totalCount} 笔交易（不过滤，显示所有记录）`);
+      
+      // 如果指定了 contractAddress 但返回 0 条交易，自动尝试查询所有代币交易
+      if (contractAddress && moralisResult.totalCount === 0) {
+        console.log(`⚠️ 指定了 contractAddress 但返回 0 条交易，自动尝试查询所有代币交易...`);
+        try {
+          const allTokensResult = await getTransactionsByMoralis(fromAddress, toAddress, startBlock, endBlock, undefined);
+          if (allTokensResult.totalCount > 0) {
+            console.log(`✅ 发现：不指定 contractAddress 时，找到 ${allTokensResult.totalCount} 笔交易`);
+            console.log(`⚠️ 建议：如果只想查询 vUSDT 交易，请确认该地址在该日期范围内确实有 vUSDT 交易`);
+            // 返回所有代币的交易结果，而不是空结果
+            return allTokensResult;
+          }
+        } catch (fallbackError: any) {
+          console.warn(`回退查询失败: ${fallbackError.message}`);
+        }
+      }
+      
       return moralisResult;
     } catch (moralisError: any) {
       console.error(`Moralis API 查询失败: ${moralisError.message}`);
@@ -2787,7 +2925,7 @@ export async function getBalance(address: string, chain?: 'ethereum' | 'bsc' | '
       
       for (const result of results) {
         if (result.status === 'fulfilled') {
-          const { balances, success, chainKey } = result.value;
+          const { balances, success, chainKey } = (result as PromiseFulfilledResult<any>).value;
           if (success) {
             allBalances.push(...balances);
             successCount++;
@@ -2795,9 +2933,10 @@ export async function getBalance(address: string, chain?: 'ethereum' | 'bsc' | '
             failCount++;
             console.warn(`[并行] ${EVM_CHAINS[chainKey as keyof typeof EVM_CHAINS].name} 链查询失败，已跳过`);
           }
-        } else {
+        } else if (result.status === 'rejected') {
           failCount++;
-          console.error(`[并行] 链查询被拒绝: ${result.reason}`);
+          const reason = (result as PromiseRejectedResult).reason;
+          console.error(`[并行] 链查询被拒绝: ${reason}`);
         }
       }
       

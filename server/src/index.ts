@@ -26,14 +26,18 @@ app.post('/api/transactions/a-to-b', async (req, res) => {
   try {
     const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
+    console.log(`[A→B] 收到查询请求: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
+    
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
     const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
+    console.log(`[A→B] 查询完成: 返回 ${transactions.totalCount} 笔交易`);
     res.json(transactions);
   } catch (error: any) {
-    console.error('Error fetching A to B transactions:', error);
+    console.error('[A→B] Error fetching A to B transactions:', error);
+    console.error('[A→B] Error stack:', error.stack);
     res.status(500).json({ error: error.message || 'Internal server error' });
   }
 });
@@ -43,14 +47,18 @@ app.post('/api/transactions/b-to-c', async (req, res) => {
   try {
     const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
+    console.log(`[B→C] 收到查询请求: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
+    
     if (!fromAddress || !toAddress) {
       return res.status(400).json({ error: 'fromAddress and toAddress are required' });
     }
 
     const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
+    console.log(`[B→C] 查询完成: 返回 ${transactions.totalCount} 笔交易`);
     res.json(transactions);
   } catch (error: any) {
-    console.error('Error fetching B to C transactions:', error);
+    console.error('[B→C] Error fetching B to C transactions:', error);
+    console.error('[B→C] Error stack:', error.stack);
     res.status(500).json({ error: error.message || 'Internal server error' });
   }
 });
