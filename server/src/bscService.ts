@@ -1334,7 +1334,6 @@ async function getTransactionsByAPI(
     let skippedNoFrom = 0;
     let skippedNoTo = 0;
     let skippedAddressMismatch = 0;
-    let skippedNoFee = 0;
     
     // 第一步：收集所有匹配的代币交易
     const matchedTokenTxs: any[] = [];
@@ -1368,82 +1367,9 @@ async function getTransactionsByAPI(
     
     console.log(`找到 ${matchedTokenTxs.length} 笔匹配的代币交易`);
     
-    // 第二步：查询对应的普通交易以获取 gas 费用信息
-    // 通过查询 fromAddress 的所有普通交易，然后通过交易哈希匹配
-    const gasFeeMap = new Map<string, { gasUsed: bigint; gasPrice: bigint; fee: bigint }>();
-    
-    if (matchedTokenTxs.length > 0) {
-      // 收集所有需要查询的交易哈希
-      const txHashes = new Set(matchedTokenTxs.map(tx => tx.hash).filter(Boolean));
-      console.log(`需要查询 ${txHashes.size} 个交易哈希的 gas 费用信息`);
-      
-      // 查询 fromAddress 的普通交易（txlist），通过交易哈希匹配获取 gas 信息
-      try {
-        const txListParams: Record<string, string> = {
-          module: 'account',
-          action: 'txlist',
-          address: fromAddress.toLowerCase(),
-          sort: 'asc',
-          page: '1',
-          offset: '10000', // 查询最多10000条，应该足够匹配
-        };
-        
-        if (startBlock !== undefined) {
-          txListParams.startblock = startBlock.toString();
-        }
-        if (endBlock !== undefined) {
-          txListParams.endblock = endBlock.toString();
-        }
-        
-        console.log('查询普通交易以获取 gas 费用信息...');
-        // 对于BSC链，使用BSCScan的BSC API
-        const txListResult = await callChainExplorerAPI('bsc', txListParams);
-        
-        if (txListResult && Array.isArray(txListResult)) {
-          // 遍历普通交易，找到匹配的交易哈希
-          for (const normalTx of txListResult) {
-            if (normalTx.hash && txHashes.has(normalTx.hash)) {
-              const gasUsed = BigInt(normalTx.gasUsed || '0');
-              const gasPrice = BigInt(normalTx.gasPrice || '0');
-              const fee = gasUsed * gasPrice;
-              
-              if (fee > 0n) {
-                gasFeeMap.set(normalTx.hash, { gasUsed, gasPrice, fee });
-              }
-            }
-          }
-          console.log(`从普通交易中获取到 ${gasFeeMap.size} 个交易的 gas 费用信息`);
-        }
-      } catch (err: any) {
-        console.warn(`查询普通交易失败，将使用代币交易中的 gas 信息（如果有）: ${err.message}`);
-      }
-    }
-    
-    // 第三步：处理匹配的代币交易
+    // 第二步：处理匹配的代币交易（不再获取交易费用信息）
     for (const tx of matchedTokenTxs) {
-      // 尝试从 gasFeeMap 中获取 gas 费用信息
-      let gasUsed = BigInt(0);
-      let gasPrice = BigInt(0);
-      
-      const gasInfo = gasFeeMap.get(tx.hash);
-      if (gasInfo) {
-        gasUsed = gasInfo.gasUsed;
-        gasPrice = gasInfo.gasPrice;
-      } else {
-        // 如果 gasFeeMap 中没有，尝试从代币交易数据中获取（某些 API 可能包含）
-        gasUsed = BigInt(tx.gasUsed || tx.gas || '0');
-        gasPrice = BigInt(tx.gasPrice || tx.gasPriceWei || '0');
-      }
-      
-      const fee = gasUsed * gasPrice;
-      
-      // 即使费用为0，也记录这笔交易（因为可能是代币转账，费用信息缺失）
-      if (fee === 0n) {
-        skippedNoFee++;
-        // 仍然记录交易，但费用为0
-      }
-      
-      // 所有条件都满足，添加交易（包括0值交易和失败的交易，只要产生了费用）
+      // 所有条件都满足，添加交易
       const timestamp = parseInt(tx.timeStamp);
       const date = new Date(timestamp * 1000).toISOString().split('T')[0];
       
@@ -1454,7 +1380,7 @@ async function getTransactionsByAPI(
       
       // 对于统计，我们仍然使用原始value（最小单位）
       // valueBNB字段在这里表示代币数量（格式化后的）
-      const feeBNB = ethers.formatEther(fee);
+      // 不获取交易费用，直接设置为0
 
       transactions.push({
         hash: tx.hash,
@@ -1465,8 +1391,8 @@ async function getTransactionsByAPI(
         timestamp: timestamp,
         date: date,
         blockNumber: parseInt(tx.blockNumber),
-        fee: fee.toString(),
-        feeBNB: feeBNB,
+        fee: '0',
+        feeBNB: '0',
         // BEP-20 代币信息
         tokenSymbol: tx.tokenSymbol || 'UNKNOWN',
         tokenName: tx.tokenName || 'Unknown Token',
@@ -1478,7 +1404,7 @@ async function getTransactionsByAPI(
     
     const totalPages = allTransactions.length > 0 ? (allTransactions.length <= pageSize ? 1 : page - 1) : 0;
     console.log(`BSCScan API查询完成，共查询 ${totalPages} 页，API返回 ${apiResult.length} 条记录，过滤后找到 ${transactions.length} 笔匹配交易（from: ${fromAddress}, to: ${toAddress}${contractAddr ? `, 合约: ${contractAddr}` : ''}）`);
-    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 合约不匹配=${skippedContractMismatch}, 无费用交易=${skippedNoFee}`);
+    console.log(`过滤统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 合约不匹配=${skippedContractMismatch}`);
     
     // 如果指定了合约地址但没有找到交易，输出调试信息
     if (contractAddr && transactions.length === 0 && apiResult.length > 0) {
@@ -1496,10 +1422,9 @@ async function getTransactionsByAPI(
       console.warn(`这可能意味着：1) 该地址确实没有该代币的交易；2) API查询参数有问题；3) 需要检查地址格式`);
     }
     
-    // 按日期统计
+    // 按日期统计（不统计交易费用）
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
     let totalAmount = BigInt(0);
-    let totalFee = BigInt(0);
 
     console.log(`开始统计: 共 ${transactions.length} 笔交易`);
     transactions.forEach((tx) => {
@@ -1513,12 +1438,8 @@ async function getTransactionsByAPI(
       const currentAmountBNB = parseFloat(byDate[tx.date].amountBNB || '0');
       const txAmountBNB = parseFloat(tx.valueBNB || '0');
       byDate[tx.date].amountBNB = (currentAmountBNB + txAmountBNB).toFixed(8);
-      byDate[tx.date].fee = (BigInt(byDate[tx.date].fee) + BigInt(tx.fee)).toString();
-      byDate[tx.date].feeBNB = (
-        parseFloat(byDate[tx.date].feeBNB) + parseFloat(tx.feeBNB)
-      ).toFixed(8);
+      // 费用字段保持为0
       totalAmount += BigInt(tx.value);
-      totalFee += BigInt(tx.fee);
     });
     
     // 验证统计结果
@@ -1527,15 +1448,15 @@ async function getTransactionsByAPI(
       return sum + parseFloat(tx.valueBNB || '0');
     }, 0);
     
-    console.log(`统计完成: 交易次数=${transactions.length}, 总代币数量=${totalAmountFormatted.toFixed(8)}, 总费用=${ethers.formatEther(totalFee)} BNB`);
+    console.log(`统计完成: 交易次数=${transactions.length}, 总代币数量=${totalAmountFormatted.toFixed(8)}`);
 
     return {
       transactions: transactions.sort((a, b) => b.timestamp - a.timestamp),
       totalCount: transactions.length,
       totalAmount: totalAmount.toString(),
       totalAmountBNB: totalAmountFormatted.toFixed(8), // 格式化后的总代币数量
-      totalFee: totalFee.toString(),
-      totalFeeBNB: ethers.formatEther(totalFee),
+      totalFee: '0',
+      totalFeeBNB: '0',
       byDate,
     };
   } catch (error: any) {
@@ -1719,28 +1640,19 @@ async function getTransactionsByRPC(
                   const value = BigInt(tx.value || '0x0');
                   const valueBNB = ethers.formatEther(value);
                   
-                  // 计算交易费用：gasUsed * gasPrice（即使交易失败，只要产生了费用就统计）
-                  const gasUsed = BigInt(receipt.gasUsed || '0x0');
-                  const gasPrice = BigInt(tx.gasPrice || receipt.effectiveGasPrice || '0x0');
-                  const fee = gasUsed * gasPrice;
-                  
-                  // 只要产生了费用，就统计这笔交易（包括金额为0和失败的交易）
-                  if (fee > 0n) {
-                    const feeBNB = ethers.formatEther(fee);
-
-                    transactions.push({
-                      hash: txHash,
-                      from: tx.from,
-                      to: tx.to,
-                      value: value.toString(),
-                      valueBNB: valueBNB,
-                      timestamp: timestamp,
-                      date: date,
-                      blockNumber: blockNum,
-                      fee: fee.toString(),
-                      feeBNB: feeBNB,
-                    });
-                  }
+                  // 不获取交易费用，直接添加交易
+                  transactions.push({
+                    hash: txHash,
+                    from: tx.from,
+                    to: tx.to,
+                    value: value.toString(),
+                    valueBNB: valueBNB,
+                    timestamp: timestamp,
+                    date: date,
+                    blockNumber: blockNum,
+                    fee: '0',
+                    feeBNB: '0',
+                  });
                 }
               } catch (err) {
                 // 忽略单个交易错误，继续处理
@@ -1775,10 +1687,9 @@ async function getTransactionsByRPC(
       console.log(`查询完成，共找到 ${transactions.length} 笔交易，耗时 ${queryTime} 秒`);
     }
 
-    // 按日期统计
+    // 按日期统计（不统计交易费用）
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
     let totalAmount = BigInt(0);
-    let totalFee = BigInt(0);
 
     console.log(`RPC查询开始统计: 共 ${transactions.length} 笔交易`);
     transactions.forEach((tx) => {
@@ -1790,23 +1701,19 @@ async function getTransactionsByRPC(
       byDate[tx.date].amountBNB = (
         parseFloat(byDate[tx.date].amountBNB) + parseFloat(tx.valueBNB)
       ).toFixed(8);
-      byDate[tx.date].fee = (BigInt(byDate[tx.date].fee) + BigInt(tx.fee)).toString();
-      byDate[tx.date].feeBNB = (
-        parseFloat(byDate[tx.date].feeBNB) + parseFloat(tx.feeBNB)
-      ).toFixed(8);
+      // 费用字段保持为0
       totalAmount += BigInt(tx.value);
-      totalFee += BigInt(tx.fee);
     });
 
-    console.log(`RPC查询统计完成: 交易次数=${transactions.length}, 总金额=${ethers.formatEther(totalAmount)} BNB, 总费用=${ethers.formatEther(totalFee)} BNB`);
+    console.log(`RPC查询统计完成: 交易次数=${transactions.length}, 总金额=${ethers.formatEther(totalAmount)} BNB`);
 
     return {
       transactions: transactions.sort((a, b) => b.timestamp - a.timestamp),
       totalCount: transactions.length,
       totalAmount: totalAmount.toString(),
       totalAmountBNB: ethers.formatEther(totalAmount),
-      totalFee: totalFee.toString(),
-      totalFeeBNB: ethers.formatEther(totalFee),
+      totalFee: '0',
+      totalFeeBNB: '0',
       byDate,
     };
   } catch (error: any) {
@@ -1915,7 +1822,14 @@ async function getTransactionsByMoralis(
         }
       } catch (error: any) {
         console.error(`分页查询第 ${page} 页失败: ${error.message}`);
-        console.error(`错误详情: ${JSON.stringify(error, null, 2)}`);
+        // 安全地序列化错误对象，避免循环引用问题
+        const errorDetails = {
+          message: error.message,
+          code: error.code,
+          name: error.name,
+          stack: error.stack?.substring(0, 500),
+        };
+        console.error(`错误详情: ${JSON.stringify(errorDetails, null, 2)}`);
         console.error(`查询参数: address=${normalizedFromAddress}, chain=BSC, fromBlock=${startBlock || '无'}, toBlock=${endBlock || '无'}, contractAddresses=${normalizedContractAddress || '无'}, cursor=${cursor || '无'}`);
         // 如果单页失败，尝试继续，但最多重试一次
         if (page === 1) {
@@ -2013,7 +1927,7 @@ async function getTransactionsByMoralis(
       const decimals = parseInt(tx.token_decimals || '18');
       const valueFormatted = ethers.formatUnits(value, decimals);
       
-      // 先收集交易信息，费用信息稍后批量获取
+      // 不获取交易费用信息
       transactions.push({
         hash: tx.transaction_hash || '',
         from: tx.from_address || '',
@@ -2023,8 +1937,8 @@ async function getTransactionsByMoralis(
         timestamp: Math.floor(timestamp / 1000),
         date: date,
         blockNumber: parseInt(tx.block_number || '0'),
-        fee: '0', // 稍后批量获取
-        feeBNB: '0', // 稍后批量获取
+        fee: '0',
+        feeBNB: '0',
         tokenSymbol: tx.token_symbol || 'UNKNOWN',
         tokenName: tx.token_name || 'Unknown Token',
         tokenDecimal: tx.token_decimals || '18',
@@ -2033,57 +1947,11 @@ async function getTransactionsByMoralis(
       });
     }
     
-    // 批量获取交易费用（使用并发控制，避免超时和API限流）
-    if (transactions.length > 0) {
-      console.log(`开始批量获取 ${transactions.length} 条交易的费用信息（并发数: 10）...`);
-      const concurrency = 10; // 每次最多10个并发请求
-      
-      for (let i = 0; i < transactions.length; i += concurrency) {
-        const batch = transactions.slice(i, i + concurrency);
-        const batchPromises = batch.map(async (tx) => {
-          try {
-            const txResponse = await Moralis.EvmApi.transaction.getTransaction({
-              transactionHash: tx.hash,
-              chain,
-            });
-            if (txResponse) {
-              const txData = txResponse.toJSON();
-              if (txData.gas && txData.gas_price) {
-                const gasUsed = BigInt(txData.gas || '0');
-                const gasPrice = BigInt(txData.gas_price || '0');
-                const fee = gasUsed * gasPrice;
-                tx.fee = fee.toString();
-                tx.feeBNB = ethers.formatEther(fee);
-              }
-            }
-          } catch (err) {
-            // 如果获取交易费用失败，保持为0
-            // 不输出警告，避免日志过多
-          }
-        });
-        
-        // 等待当前批次完成
-        await Promise.all(batchPromises);
-        
-        // 批次之间添加短暂延迟，避免API限流
-        if (i + concurrency < transactions.length) {
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        
-        // 每处理100条交易输出一次进度
-        if ((i + concurrency) % 100 === 0 || i + concurrency >= transactions.length) {
-          const processed = Math.min(i + concurrency, transactions.length);
-          console.log(`已处理 ${processed}/${transactions.length} 条交易的费用信息 (${Math.round(processed / transactions.length * 100)}%)`);
-        }
-      }
-      
-      console.log(`批量获取交易费用完成`);
-    }
+    // 不获取交易费用信息
     
-    // 按日期统计
+    // 按日期统计（不统计交易费用）
     const byDate: { [date: string]: { count: number; amount: string; amountBNB: string; fee: string; feeBNB: string } } = {};
     let totalAmount = BigInt(0);
-    let totalFee = BigInt(0);
     
     transactions.forEach((tx) => {
       if (!byDate[tx.date]) {
@@ -2094,12 +1962,8 @@ async function getTransactionsByMoralis(
       const currentAmountBNB = parseFloat(byDate[tx.date].amountBNB || '0');
       const txAmountBNB = parseFloat(tx.valueBNB || '0');
       byDate[tx.date].amountBNB = (currentAmountBNB + txAmountBNB).toFixed(8);
-      byDate[tx.date].fee = (BigInt(byDate[tx.date].fee) + BigInt(tx.fee)).toString();
-      byDate[tx.date].feeBNB = (
-        parseFloat(byDate[tx.date].feeBNB) + parseFloat(tx.feeBNB)
-      ).toFixed(8);
+      // 费用字段保持为0
       totalAmount += BigInt(tx.value);
-      totalFee += BigInt(tx.fee);
     });
     
     const totalAmountFormatted = transactions.reduce((sum, tx) => {
@@ -2149,8 +2013,8 @@ async function getTransactionsByMoralis(
       totalCount: transactions.length,
       totalAmount: totalAmount.toString(),
       totalAmountBNB: totalAmountFormatted.toFixed(8),
-      totalFee: totalFee.toString(),
-      totalFeeBNB: ethers.formatEther(totalFee),
+      totalFee: '0',
+      totalFeeBNB: '0',
       byDate,
     };
   } catch (error: any) {
@@ -2319,8 +2183,13 @@ export async function getTransactions(
       throw new Error(`Moralis API 查询失败: ${moralisError.message}。请检查网络连接或稍后重试。`);
     }
   } catch (error: any) {
-    console.error('Error in getTransactions:', error);
-    throw new Error(`Failed to fetch transactions: ${error.message}`);
+    // 安全地记录错误，避免循环引用问题
+    const errorMsg = error?.message || String(error) || 'Unknown error';
+    console.error('Error in getTransactions:', errorMsg);
+    if (error?.stack) {
+      console.error('Error stack:', error.stack.substring(0, 500));
+    }
+    throw new Error(`Failed to fetch transactions: ${errorMsg}`);
   }
 }
 

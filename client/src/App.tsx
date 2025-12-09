@@ -95,13 +95,19 @@ function App() {
         toAddress: walletB,
       };
       
-      // 如果指定了日期范围，添加到请求中
-      if (startDateAToB) {
+      // 如果指定了日期范围，添加到请求中（必须同时指定开始和结束日期才按日期查询）
+      if (startDateAToB && endDateAToB) {
         requestBody.startDate = startDateAToB;
-      }
-      if (endDateAToB) {
+        requestBody.endDate = endDateAToB;
+      } else if (startDateAToB) {
+        // 如果只指定了开始日期，结束日期设为今天
+        requestBody.startDate = startDateAToB;
+        requestBody.endDate = new Date().toISOString().split('T')[0];
+      } else if (endDateAToB) {
+        // 如果只指定了结束日期，不设置开始日期（查询全部到结束日期）
         requestBody.endDate = endDateAToB;
       }
+      // 如果都没有指定，不添加日期参数，查询全部交易
       
       // 如果选择了只查询vUSDT，添加代币合约地址用于过滤
       if (filterVUSDT_AToB) {
@@ -128,13 +134,19 @@ function App() {
         toAddress: walletC,
       };
       
-      // 如果指定了日期范围，添加到请求中
-      if (startDateBToC) {
+      // 如果指定了日期范围，添加到请求中（必须同时指定开始和结束日期才按日期查询）
+      if (startDateBToC && endDateBToC) {
         requestBody.startDate = startDateBToC;
-      }
-      if (endDateBToC) {
+        requestBody.endDate = endDateBToC;
+      } else if (startDateBToC) {
+        // 如果只指定了开始日期，结束日期设为今天
+        requestBody.startDate = startDateBToC;
+        requestBody.endDate = new Date().toISOString().split('T')[0];
+      } else if (endDateBToC) {
+        // 如果只指定了结束日期，不设置开始日期（查询全部到结束日期）
         requestBody.endDate = endDateBToC;
       }
+      // 如果都没有指定，不添加日期参数，查询全部交易
       
       // 如果选择了只查询vUSDT，添加代币合约地址用于过滤
       if (filterVUSDT_BToC) {
@@ -292,10 +304,6 @@ function App() {
               <h3>总代币数量</h3>
               <div className="value">{parseFloat(statsAToB.totalAmountBNB).toFixed(6)}</div>
             </div>
-            <div className="stat-card">
-              <h3>总交易费用 (BNB)</h3>
-              <div className="value">{parseFloat(statsAToB.totalFeeBNB).toFixed(8)}</div>
-            </div>
           </div>
 
           {chartDataAToB.length > 0 && (
@@ -349,7 +357,6 @@ function App() {
                       <th>代币数量</th>
                       <th>原始数量</th>
                       <th>小数位</th>
-                      <th>交易费用 (BNB)</th>
                       <th>区块号</th>
                     </tr>
                   </thead>
@@ -380,7 +387,6 @@ function App() {
                         <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
                         <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
-                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.feeBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace' }}>{tx.blockNumber.toLocaleString()}</td>
                       </tr>
                     ))}
@@ -403,10 +409,6 @@ function App() {
                     <div className="stat-card">
                       <h3>总代币数量</h3>
                       <div className="value">{parseFloat(statsBToC.totalAmountBNB).toFixed(6)}</div>
-                    </div>
-                    <div className="stat-card">
-                      <h3>总交易费用 (BNB)</h3>
-                      <div className="value">{parseFloat(statsBToC.totalFeeBNB).toFixed(6)}</div>
                     </div>
                   </div>
 
@@ -461,7 +463,6 @@ function App() {
                       <th>代币数量</th>
                       <th>原始数量</th>
                       <th>小数位</th>
-                      <th>交易费用 (BNB)</th>
                       <th>区块号</th>
                     </tr>
                   </thead>
@@ -492,7 +493,6 @@ function App() {
                         <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
                         <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
-                        <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.feeBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace' }}>{tx.blockNumber.toLocaleString()}</td>
                       </tr>
                     ))}
