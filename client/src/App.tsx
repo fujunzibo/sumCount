@@ -15,9 +15,7 @@ interface Transaction {
   feeBNB: string;
   // BEP-20 代币相关字段
   tokenSymbol?: string;
-  tokenName?: string;
   tokenDecimal?: string;
-  contractAddress?: string;
   valueFormatted?: string;
 }
 
@@ -352,8 +350,6 @@ function App() {
                       <th>发送地址 (From)</th>
                       <th>接收地址 (To)</th>
                       <th>代币符号</th>
-                      <th>代币名称</th>
-                      <th>代币合约地址</th>
                       <th>代币数量</th>
                       <th>原始数量</th>
                       <th>小数位</th>
@@ -380,10 +376,6 @@ function App() {
                           {tx.to}
                         </td>
                         <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
-                        <td>{tx.tokenName || 'Unknown Token'}</td>
-                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', wordBreak: 'break-all', maxWidth: '150px' }}>
-                          {tx.contractAddress || 'N/A'}
-                        </td>
                         <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
                         <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
@@ -458,8 +450,6 @@ function App() {
                       <th>发送地址 (From)</th>
                       <th>接收地址 (To)</th>
                       <th>代币符号</th>
-                      <th>代币名称</th>
-                      <th>代币合约地址</th>
                       <th>代币数量</th>
                       <th>原始数量</th>
                       <th>小数位</th>
@@ -486,10 +476,6 @@ function App() {
                           {tx.to}
                         </td>
                         <td style={{ fontWeight: 'bold' }}>{tx.tokenSymbol || 'UNKNOWN'}</td>
-                        <td>{tx.tokenName || 'Unknown Token'}</td>
-                        <td style={{ fontFamily: 'monospace', fontSize: '0.8em', wordBreak: 'break-all', maxWidth: '150px' }}>
-                          {tx.contractAddress || 'N/A'}
-                        </td>
                         <td style={{ fontFamily: 'monospace', textAlign: 'right' }}>{parseFloat(tx.valueBNB || '0').toFixed(8)}</td>
                         <td style={{ fontFamily: 'monospace', fontSize: '0.8em', textAlign: 'right' }}>{tx.value || '0'}</td>
                         <td style={{ textAlign: 'center' }}>{tx.tokenDecimal || '18'}</td>
