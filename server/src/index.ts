@@ -12,8 +12,8 @@ app.use(express.json());
 const BSC_RPC_URL = 'https://bsc-dataseed1.binance.org/';
 
 interface TransactionQuery {
-  fromAddress: string;
-  toAddress: string;
+  fromAddress?: string; // 可选，为空表示不限制
+  toAddress?: string; // 可选，为空表示不限制
   startBlock?: number;
   endBlock?: number;
   startDate?: string; // YYYY-MM-DD格式
@@ -26,13 +26,9 @@ app.post('/api/transactions/a-to-b', async (req, res) => {
   try {
     const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
-    console.log(`[A→B] 收到查询请求: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
+    console.log(`[A→B] 收到查询请求: fromAddress=${fromAddress || '全部'}, toAddress=${toAddress || '全部'}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
     
-    if (!fromAddress || !toAddress) {
-      return res.status(400).json({ error: 'fromAddress and toAddress are required' });
-    }
-
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
+    const transactions = await getTransactions(fromAddress || '', toAddress || '', startBlock, endBlock, startDate, endDate, contractAddress);
     console.log(`[A→B] 查询完成: 返回 ${transactions.totalCount} 笔交易`);
     res.json(transactions);
   } catch (error: any) {
@@ -47,13 +43,9 @@ app.post('/api/transactions/b-to-c', async (req, res) => {
   try {
     const { fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress } = req.body as TransactionQuery;
     
-    console.log(`[B→C] 收到查询请求: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
+    console.log(`[B→C] 收到查询请求: fromAddress=${fromAddress || '全部'}, toAddress=${toAddress || '全部'}, contractAddress=${contractAddress || '无'}, startDate=${startDate || '无'}, endDate=${endDate || '无'}`);
     
-    if (!fromAddress || !toAddress) {
-      return res.status(400).json({ error: 'fromAddress and toAddress are required' });
-    }
-
-    const transactions = await getTransactions(fromAddress, toAddress, startBlock, endBlock, startDate, endDate, contractAddress);
+    const transactions = await getTransactions(fromAddress || '', toAddress || '', startBlock, endBlock, startDate, endDate, contractAddress);
     console.log(`[B→C] 查询完成: 返回 ${transactions.totalCount} 笔交易`);
     res.json(transactions);
   } catch (error: any) {
