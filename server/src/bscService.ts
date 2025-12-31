@@ -1743,45 +1743,54 @@ async function getTransactionsByMoralis(
 ): Promise<TransactionStats> {
   try {
     await ensureMoralisInitialized();
-    console.log(`使用 Moralis API 查询 BSC 链上代币交易: ${fromAddress} -> ${toAddress}${contractAddress ? ` (代币合约地址: ${contractAddress})` : ''}`);
     
-    // 验证和规范化地址格式
-    if (!fromAddress || typeof fromAddress !== 'string') {
-      throw new Error(`无效的 fromAddress: ${fromAddress}`);
+    // 处理空地址：空字符串表示不限制
+    const hasFromAddress = fromAddress && fromAddress.trim();
+    const hasToAddress = toAddress && toAddress.trim();
+    
+    console.log(`使用 Moralis API 查询 BSC 链上代币交易: ${hasFromAddress ? fromAddress : '全部'} -> ${hasToAddress ? toAddress : '全部'}${contractAddress ? ` (代币合约地址: ${contractAddress})` : ''}`);
+    
+    // 规范化地址格式（如果提供了地址）
+    let normalizedFromAddress: string | undefined;
+    let normalizedToAddress: string | undefined;
+    
+    if (hasFromAddress) {
+      const cleanedFromAddress = fromAddress.trim().toLowerCase();
+      normalizedFromAddress = cleanedFromAddress.startsWith('0x') ? cleanedFromAddress : `0x${cleanedFromAddress}`;
+      
+      // 验证地址长度
+      if (normalizedFromAddress.length !== 42) {
+        throw new Error(`fromAddress 长度无效: ${normalizedFromAddress} (长度: ${normalizedFromAddress.length}, 期望: 42)`);
+      }
+      
+      // 使用 ethers 验证地址格式
+      try {
+        ethers.getAddress(normalizedFromAddress);
+      } catch (addrError: any) {
+        throw new Error(`fromAddress 格式无效: ${addrError.message}`);
+      }
     }
-    if (!toAddress || typeof toAddress !== 'string') {
-      throw new Error(`无效的 toAddress: ${toAddress}`);
+    
+    if (hasToAddress) {
+      const cleanedToAddress = toAddress.trim().toLowerCase();
+      normalizedToAddress = cleanedToAddress.startsWith('0x') ? cleanedToAddress : `0x${cleanedToAddress}`;
+      
+      // 验证地址长度
+      if (normalizedToAddress.length !== 42) {
+        throw new Error(`toAddress 长度无效: ${normalizedToAddress} (长度: ${normalizedToAddress.length}, 期望: 42)`);
+      }
+      
+      // 使用 ethers 验证地址格式
+      try {
+        ethers.getAddress(normalizedToAddress);
+      } catch (addrError: any) {
+        throw new Error(`toAddress 格式无效: ${addrError.message}`);
+      }
     }
     
-    // 移除可能的空格并转换为小写
-    const cleanedFromAddress = fromAddress.trim().toLowerCase();
-    const cleanedToAddress = toAddress.trim().toLowerCase();
-    
-    // 确保地址有 0x 前缀
-    const normalizedFromAddress = cleanedFromAddress.startsWith('0x') ? cleanedFromAddress : `0x${cleanedFromAddress}`;
-    const normalizedToAddress = cleanedToAddress.startsWith('0x') ? cleanedToAddress : `0x${cleanedToAddress}`;
     const normalizedContractAddress = contractAddress ? (contractAddress.trim().toLowerCase().startsWith('0x') ? contractAddress.trim().toLowerCase() : `0x${contractAddress.trim().toLowerCase()}`) : undefined;
     
-    // 验证地址长度（应该是 42 个字符：0x + 40 个十六进制字符）
-    if (normalizedFromAddress.length !== 42) {
-      throw new Error(`fromAddress 长度无效: ${normalizedFromAddress} (长度: ${normalizedFromAddress.length}, 期望: 42)`);
-    }
-    if (normalizedToAddress.length !== 42) {
-      throw new Error(`toAddress 长度无效: ${normalizedToAddress} (长度: ${normalizedToAddress.length}, 期望: 42)`);
-    }
-    
-    // 使用 ethers 验证地址格式
-    try {
-      ethers.getAddress(normalizedFromAddress); // 这会验证地址格式并返回校验和地址
-      ethers.getAddress(normalizedToAddress);
-      if (normalizedContractAddress) {
-        ethers.getAddress(normalizedContractAddress);
-      }
-    } catch (addrError: any) {
-      throw new Error(`地址格式无效: ${addrError.message}`);
-    }
-    
-    console.log(`地址规范化: fromAddress=${fromAddress} -> ${normalizedFromAddress}, toAddress=${toAddress} -> ${normalizedToAddress}, contractAddress=${contractAddress || '无'} -> ${normalizedContractAddress || '无'}`);
+    console.log(`地址规范化: fromAddress=${normalizedFromAddress || '全部'}, toAddress=${normalizedToAddress || '全部'}, contractAddress=${contractAddress || '无'} -> ${normalizedContractAddress || '无'}`);
     
     const chain = EvmChain.BSC;
     const fromAddr = normalizedFromAddress;
@@ -1839,27 +1848,41 @@ async function getTransactionsByMoralis(
       return addressTxs;
     };
     
-    // 同时查询两个地址的交易
+    // 根据地址情况查询交易
     try {
-      const [fromTxs, toTxs] = await Promise.all([
-        queryAddressTransactions(normalizedFromAddress, 'fromAddress'),
-        queryAddressTransactions(normalizedToAddress, 'toAddress')
-      ]);
-      
-      console.log(`fromAddress 查询到 ${fromTxs.length} 条交易`);
-      console.log(`toAddress 查询到 ${toTxs.length} 条交易`);
-      
-      // 合并两个地址的交易，去重（基于交易哈希）
-      const txMap = new Map<string, any>();
-      [...fromTxs, ...toTxs].forEach(tx => {
-        const hash = tx.transaction_hash;
-        if (hash && !txMap.has(hash)) {
-          txMap.set(hash, tx);
-        }
-      });
-      
-      allTxs = Array.from(txMap.values());
-      console.log(`合并去重后共 ${allTxs.length} 条交易`);
+      if (hasFromAddress && hasToAddress) {
+        // 两个地址都提供：查询两个地址的交易，然后过滤出它们之间的交易
+        const [fromTxs, toTxs] = await Promise.all([
+          queryAddressTransactions(normalizedFromAddress!, 'fromAddress'),
+          queryAddressTransactions(normalizedToAddress!, 'toAddress')
+        ]);
+        
+        console.log(`fromAddress 查询到 ${fromTxs.length} 条交易`);
+        console.log(`toAddress 查询到 ${toTxs.length} 条交易`);
+        
+        // 合并两个地址的交易，去重（基于交易哈希）
+        const txMap = new Map<string, any>();
+        [...fromTxs, ...toTxs].forEach(tx => {
+          const hash = tx.transaction_hash;
+          if (hash && !txMap.has(hash)) {
+            txMap.set(hash, tx);
+          }
+        });
+        
+        allTxs = Array.from(txMap.values());
+        console.log(`合并去重后共 ${allTxs.length} 条交易`);
+      } else if (hasFromAddress) {
+        // 只有fromAddress：查询fromAddress的所有交易
+        allTxs = await queryAddressTransactions(normalizedFromAddress!, 'fromAddress');
+        console.log(`fromAddress 查询到 ${allTxs.length} 条交易`);
+      } else if (hasToAddress) {
+        // 只有toAddress：查询toAddress的所有交易
+        allTxs = await queryAddressTransactions(normalizedToAddress!, 'toAddress');
+        console.log(`toAddress 查询到 ${allTxs.length} 条交易`);
+      } else {
+        // 两个地址都为空：无法查询（Moralis API需要至少一个地址）
+        throw new Error('fromAddress 和 toAddress 不能同时为空，至少需要提供一个地址');
+      }
       
       // 输出前几条交易的示例
       if (allTxs.length > 0) {
@@ -1915,8 +1938,17 @@ async function getTransactionsByMoralis(
     let skippedNoTo = 0;
     let skippedContractMismatch = 0;
     
-    // 过滤出两个地址之间的交易
-    console.log(`开始处理交易: 从 ${allTxs.length} 条记录中筛选两个地址之间的交易`);
+    // 根据地址情况过滤交易
+    console.log(`开始处理交易: 从 ${allTxs.length} 条记录中筛选交易`);
+    if (hasFromAddress && hasToAddress) {
+      console.log(`期望地址: from=${fromAddr}, to=${toAddr} (两个地址之间的双向交易)`);
+    } else if (hasFromAddress) {
+      console.log(`期望地址: from=${fromAddr}, to=全部`);
+    } else if (hasToAddress) {
+      console.log(`期望地址: from=全部, to=${toAddr}`);
+    }
+    let skippedAddressMismatch = 0;
+    
     for (const tx of allTxs) {
       // 检查基本字段
       if (!tx.from_address) {
@@ -1941,13 +1973,34 @@ async function getTransactionsByMoralis(
         }
       }
       
-      // 只返回单向交易：从 fromAddress 到 toAddress
-      if (txFrom !== fromAddr || txTo !== toAddr) {
-        // 不是从 fromAddress 到 toAddress 的交易，跳过
-        continue;
+      // 根据地址情况过滤
+      if (hasFromAddress && hasToAddress) {
+        // 两个地址都提供：返回两个地址之间的双向交易
+        const isFromTo = (txFrom === fromAddr && txTo === toAddr);
+        const isToFrom = (txFrom === toAddr && txTo === fromAddr);
+        if (!isFromTo && !isToFrom) {
+          skippedAddressMismatch++;
+          if (skippedAddressMismatch <= 3) {
+            console.log(`跳过地址不匹配的交易: from=${txFrom}, to=${txTo}, 期望 from=${fromAddr} 或 ${toAddr}, to=${toAddr} 或 ${fromAddr}`);
+          }
+          continue;
+        }
+      } else if (hasFromAddress) {
+        // 只有fromAddress：只返回fromAddress作为发送方的交易
+        if (txFrom !== fromAddr) {
+          skippedAddressMismatch++;
+          continue;
+        }
+      } else if (hasToAddress) {
+        // 只有toAddress：只返回toAddress作为接收方的交易
+        if (txTo !== toAddr) {
+          skippedAddressMismatch++;
+          continue;
+        }
       }
-      
-      // 处理从 fromAddress 到 toAddress 的交易
+      // 如果两个地址都为空，已经在查询时抛出错误，这里不会执行
+
+      // 处理两个地址之间的交易（A→B 或 B→A）
       // Moralis API 返回的 block_timestamp 可能是 ISO 8601 字符串或毫秒时间戳
       let timestampMs: number;
       if (typeof tx.block_timestamp === 'string') {
@@ -2015,8 +2068,22 @@ async function getTransactionsByMoralis(
     }, 0);
     
     console.log(`Moralis API 查询完成: 找到 ${transactions.length} 笔交易`);
-    console.log(`Moralis API 统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 代币合约不匹配=${skippedContractMismatch}, 总返回=${allTxs.length}, 成功处理=${transactions.length}`);
+    console.log(`Moralis API 统计: 无from字段=${skippedNoFrom}, 无to字段=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 代币合约不匹配=${skippedContractMismatch}, 总返回=${allTxs.length}, 成功处理=${transactions.length}`);
     console.log(`查询参数: fromAddress=${fromAddress}, toAddress=${toAddress}, contractAddress=${contractAddress || '无'}`);
+    
+    // 如果很多交易被过滤，输出详细信息
+    if (allTxs.length > 0 && transactions.length === 0) {
+      console.warn(`⚠️ 所有 ${allTxs.length} 条交易都被过滤掉了`);
+      console.warn(`过滤原因统计: 无from=${skippedNoFrom}, 无to=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 代币合约不匹配=${skippedContractMismatch}`);
+      if (allTxs.length > 0) {
+        const sampleTx = allTxs[0];
+        console.warn(`示例交易: from=${sampleTx.from_address}, to=${sampleTx.to_address}, 代币合约=${sampleTx.address}`);
+        console.warn(`期望: from=${fromAddr}, to=${toAddr}, 代币合约=${normalizedContractAddress || '无'}`);
+      }
+    } else if (allTxs.length > transactions.length) {
+      console.warn(`⚠️ 注意: 返回了 ${allTxs.length} 条记录，但只保留了 ${transactions.length} 条`);
+      console.warn(`过滤原因统计: 无from=${skippedNoFrom}, 无to=${skippedNoTo}, 地址不匹配=${skippedAddressMismatch}, 代币合约不匹配=${skippedContractMismatch}`);
+    }
     
     // 如果最终处理结果为 0，输出更详细的调试信息
     if (transactions.length === 0) {
@@ -2185,6 +2252,9 @@ export async function getTransactions(
   endDate?: string,
   contractAddress?: string
 ): Promise<TransactionStats> {
+  // 如果地址为空字符串，转换为 undefined 表示不限制
+  const finalFromAddress = fromAddress && fromAddress.trim() ? fromAddress : undefined;
+  const finalToAddress = toAddress && toAddress.trim() ? toAddress : undefined;
   try {
     // 如果提供了日期范围，转换为区块号
     if (startDate && !startBlock) {
@@ -2222,10 +2292,12 @@ export async function getTransactions(
     }
     
     // 只使用 Moralis API 查询 BSC 链交易，不再使用 BSCScan API
-    console.log(`使用 Moralis API 进行 BSC 链交易统计: ${fromAddress} -> ${toAddress}${contractAddress ? ` (代币合约: ${contractAddress})` : ' (所有代币)'}`);
+    const fromLabel = finalFromAddress || '全部';
+    const toLabel = finalToAddress || '全部';
+    console.log(`使用 Moralis API 进行 BSC 链交易统计: ${fromLabel} -> ${toLabel}${contractAddress ? ` (代币合约: ${contractAddress})` : ' (所有代币)'}`);
     console.log(`区块范围: ${startBlock || '无'} 到 ${endBlock || '无'}`);
     try {
-      const moralisResult = await getTransactionsByMoralis(fromAddress, toAddress, startBlock, endBlock, contractAddress);
+      const moralisResult = await getTransactionsByMoralis(finalFromAddress || '', finalToAddress || '', startBlock, endBlock, contractAddress);
       console.log(`Moralis API 查询完成: 找到 ${moralisResult.totalCount} 笔交易`);
       
       return moralisResult;
